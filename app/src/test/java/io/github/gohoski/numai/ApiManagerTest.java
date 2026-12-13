@@ -59,7 +59,8 @@ public class ApiManagerTest {
         assertEquals("https://generativelanguage.googleapis.com/v1beta",
                 ApiManager.normalizeUrl("https://generativelanguage.googleapis.com/v1beta/openai/"));
         assertTrue(ApiManager.isGeminiNativeUrl("https://generativelanguage.googleapis.com/v1beta"));
-        assertTrue(!ApiManager.isGeminiNativeUrl("https://generativelanguage.googleapis.com/v1beta/openai"));
+        assertTrue(ApiManager.isGeminiNativeUrl("https://generativelanguage.googleapis.com/v1beta/openai"));
+        assertTrue(!ApiManager.isGeminiNativeUrl("https://generativelanguage.googleapis.com/v1alpha/openai"));
         assertTrue(!ApiManager.isGeminiNativeUrl("https://openrouter.ai/api/v1"));
     }
 }
