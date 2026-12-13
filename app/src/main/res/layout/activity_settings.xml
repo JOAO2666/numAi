@@ -9,26 +9,38 @@
         android:layout_weight="1"
         android:fillViewport="true">
         <LinearLayout
+            android:id="@+id/settings_root_content"
             android:orientation="vertical" android:layout_width="fill_parent"
             android:layout_height="wrap_content"
-            android:padding="16dp">
+            android:padding="12dp">
 
             <TextView
-                android:layout_width="match_parent"
+                android:layout_width="fill_parent"
                 android:layout_height="wrap_content"
                 android:textStyle="bold"
-                android:textSize="20sp"
+                android:textSize="18sp"
                 android:text="@string/settings"
-                android:paddingBottom="10dp"/>
+                android:paddingBottom="8dp"/>
 
             <Spinner
                 android:id="@+id/api_spinner"
                 android:layout_width="fill_parent"
                 android:layout_height="wrap_content"/>
+
+            <TextView
+                android:id="@+id/provider_hint"
+                android:layout_width="fill_parent"
+                android:layout_height="wrap_content"
+                android:textSize="12sp"
+                android:textColor="#94A3B8"
+                android:paddingTop="4dp"
+                android:paddingBottom="4dp"
+                android:visibility="gone"/>
+
             <LinearLayout
                 android:layout_height="wrap_content" android:orientation="horizontal"
                 android:layout_width="fill_parent"
-                android:paddingBottom="23dp">
+                android:paddingBottom="4dp">
                 <EditText
                     android:layout_width="0dp"
                     android:layout_height="fill_parent"
@@ -39,31 +51,43 @@
                     android:id="@+id/apiKey"/>
 
                 <Button
+                    android:id="@+id/paste_key"
+                    android:layout_width="wrap_content"
+                    android:layout_height="fill_parent"
+                    android:text="@string/paste_key"/>
+
+                <Button
                     android:id="@+id/from_file"
                     android:layout_width="wrap_content"
                     android:layout_height="fill_parent"
-                    android:text="@string/from_file">
-                </Button>
+                    android:text="@string/from_file"/>
             </LinearLayout>
+
+            <Button
+                android:id="@+id/test_connection"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/test_connection"
+                android:layout_marginBottom="12dp"/>
 
             <TextView
                 android:layout_width="fill_parent"
                 android:layout_height="wrap_content"
                 android:text="@string/chat_model"
                 android:textStyle="bold"
-                android:textSize="16sp"/>
+                android:textSize="15sp"/>
             <Spinner
                 android:id="@+id/chat_spinner"
                 android:layout_width="fill_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginBottom="16dp"/>
+                android:layout_marginBottom="12dp"/>
 
             <TextView
                 android:layout_width="fill_parent"
                 android:layout_height="wrap_content"
                 android:text="@string/thinking_model"
                 android:textStyle="bold"
-                android:textSize="16sp"/>
+                android:textSize="15sp"/>
             <Spinner
                 android:id="@+id/think_spinner"
                 android:layout_width="fill_parent"
@@ -73,10 +97,88 @@
             <TextView
                 android:layout_width="fill_parent"
                 android:layout_height="wrap_content"
+                android:text="@string/smartwatch_claude_section"
+                android:textStyle="bold"
+                android:textSize="15sp"
+                android:layout_marginTop="10dp"
+                android:layout_marginBottom="4dp"/>
+
+            <TextView
+                android:layout_width="fill_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/watch_mode_label"
+                android:textSize="13sp"/>
+            <Spinner
+                android:id="@+id/watch_mode_spinner"
+                android:layout_width="fill_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="6dp"/>
+
+            <TextView
+                android:layout_width="fill_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/response_style_label"
+                android:textSize="13sp"/>
+            <Spinner
+                android:id="@+id/response_style_spinner"
+                android:layout_width="fill_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="6dp"/>
+
+            <CheckBox
+                android:id="@+id/auto_collapse_thinking"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/auto_collapse_thinking"
+                android:layout_marginBottom="8dp"/>
+
+            <TextView
+                android:layout_width="fill_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/drive_backup_section"
+                android:textStyle="bold"
+                android:textSize="15sp"
+                android:layout_marginTop="10dp" />
+
+            <TextView
+                android:layout_width="fill_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/drive_backup_desc"
+                android:textSize="12sp"
+                android:layout_marginBottom="4dp" />
+
+            <LinearLayout
+                android:layout_width="fill_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+                <Button
+                    android:id="@+id/backup_drive_export"
+                    android:layout_width="0dp"
+                    android:layout_weight="1"
+                    android:layout_height="wrap_content"
+                    android:text="@string/save_to_drive" />
+                <Button
+                    android:id="@+id/backup_drive_import"
+                    android:layout_width="0dp"
+                    android:layout_weight="1"
+                    android:layout_height="wrap_content"
+                    android:text="@string/restore_from_drive" />
+            </LinearLayout>
+
+            <Button
+                android:id="@+id/open_stats"
+                android:layout_width="fill_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/stats"
+                android:layout_marginBottom="8dp" />
+
+            <TextView
+                android:layout_width="fill_parent"
+                android:layout_height="wrap_content"
                 android:text="@string/gemini_image_settings"
                 android:textStyle="bold"
-                android:textSize="16sp"
-                android:layout_marginTop="12dp" />
+                android:textSize="15sp"
+                android:layout_marginTop="10dp" />
 
             <TextView
                 android:layout_width="fill_parent"
@@ -112,8 +214,8 @@
                 android:layout_height="wrap_content"
                 android:text="@string/mcp_settings"
                 android:textStyle="bold"
-                android:textSize="16sp"
-                android:layout_marginTop="12dp" />
+                android:textSize="15sp"
+                android:layout_marginTop="10dp" />
 
             <TextView
                 android:layout_width="fill_parent"
@@ -191,7 +293,7 @@
                 android:layout_width="fill_parent"
                 android:layout_height="wrap_content"
                 android:text="@string/update_delay"
-                android:textSize="16sp"/>
+                android:textSize="15sp"/>
             <EditText
                 android:layout_width="105dp"
                 android:layout_height="wrap_content"
@@ -239,7 +341,7 @@
                 android:layout_width="fill_parent"
                 android:layout_height="wrap_content"
                 android:text="@string/search_engine_"
-                android:layout_marginBottom="12dp"/>
+                android:layout_marginBottom="10dp"/>
 
             <CheckBox
                 android:layout_width="wrap_content"
@@ -251,7 +353,7 @@
                 android:layout_width="fill_parent"
                 android:layout_height="wrap_content"
                 android:text="@string/web_fetch_"
-                android:layout_marginBottom="12dp"/>
+                android:layout_marginBottom="10dp"/>
 
             <CheckBox
                 android:layout_width="wrap_content"
@@ -263,7 +365,7 @@
                 android:layout_width="fill_parent"
                 android:layout_height="wrap_content"
                 android:text="@string/disable_tools_img_"
-                android:layout_marginBottom="12dp"/>
+                android:layout_marginBottom="10dp"/>
 
             <Button
                 android:layout_width="wrap_content"

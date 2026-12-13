@@ -136,6 +136,48 @@ public class ChatManager {
         saveChats(context);
     }
 
+    public synchronized void renameChat(Context context, Chat chat, String newTitle) {
+        if (chat == null || newTitle == null) return;
+        String clean = newTitle.trim();
+        if (clean.length() == 0) return;
+        chat.setTitle(clean);
+        chat.setUpdatedAt(System.currentTimeMillis());
+        saveChat(context, chat);
+        saveChats(context);
+    }
+
+    public synchronized int importChats(Context context, List<Chat> imported) {
+        if (imported == null || imported.isEmpty()) return 0;
+        int count = 0;
+        for (int i = 0; i < imported.size(); i++) {
+            Chat incoming = imported.get(i);
+            if (incoming == null || incoming.getId() == null || incoming.getId().length() == 0) {
+                continue;
+            }
+            Chat existing = getChatById(incoming.getId());
+            if (existing == null) {
+                chats.add(incoming);
+                saveChat(context, incoming);
+                count++;
+            } else {
+                ensureMessagesLoaded(context, existing);
+                if (incoming.getUpdatedAt() > existing.getUpdatedAt() ||
+                        incoming.getMessages().size() > existing.getMessages().size()) {
+                    existing.setTitle(incoming.getTitle());
+                    existing.setUpdatedAt(incoming.getUpdatedAt());
+                    existing.getMessages().clear();
+                    existing.getMessages().addAll(incoming.getMessages());
+                    saveChat(context, existing);
+                    count++;
+                }
+            }
+        }
+        if (count > 0) {
+            saveChats(context);
+        }
+        return count;
+    }
+
     public void cleanupOrphanedImages(Context context) {
         final Context ctx = context;
         new Thread(new Runnable() {

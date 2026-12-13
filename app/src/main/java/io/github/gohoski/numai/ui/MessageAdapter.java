@@ -10,6 +10,7 @@ import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ArrayAdapter;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -17,9 +18,12 @@ import android.widget.TextView;
 
 import java.io.FileInputStream;
 import java.io.IOException;
-
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import cc.nnproject.json.JSON;
 import cc.nnproject.json.JSONArray;
@@ -28,14 +32,28 @@ import cc.nnproject.json.JSONObject;
 import io.github.gohoski.numai.ChatProcessingService;
 import io.github.gohoski.numai.MainActivity;
 import io.github.gohoski.numai.R;
+import io.github.gohoski.numai.data.ConfigManager;
+import io.github.gohoski.numai.data.StatsManager;
 import io.github.gohoski.numai.model.Message;
 import io.github.gohoski.numai.model.Role;
+import io.github.gohoski.numai.util.WatchUiHelper;
 
 public class MessageAdapter extends ArrayAdapter<Message> {
     private static final int VIEW_TYPE_SENT = 0;
     private static final int VIEW_TYPE_RECEIVED = 1;
-    private Context context;
-    private List<Message> rawMessages;
+    private static final int MAX_THUMB_CACHE_ENTRIES = 12;
+
+    private final Context context;
+    private final List<Message> rawMessages;
+    private final Set<String> expandedThinkingIds = new HashSet<String>();
+    private final Set<String> collapsedThinkingIds = new HashSet<String>();
+    private final Map<String, Bitmap> thumbCache =
+            new LinkedHashMap<String, Bitmap>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, Bitmap> eldest) {
+                    return size() > MAX_THUMB_CACHE_ENTRIES;
+                }
+            };
 
     public MessageAdapter(Context context, List<Message> messages) {
         super(context, R.layout.message_sent, filterMessages(messages));
@@ -106,6 +124,11 @@ public class MessageAdapter extends ArrayAdapter<Message> {
             holder = (SentViewHolder) convertView.getTag();
         }
 
+        boolean watchMode = isWatchMode();
+        int pad = WatchUiHelper.dp(context, watchMode ? 4 : 6);
+        convertView.setPadding(pad, pad, pad, pad);
+        holder.messageText.setTextSize(watchMode ? 13f : 14f);
+
         List<String> images = message.getInputImages();
         if (holder.sentImagesContainer != null) {
             if (images != null && !images.isEmpty()) {
@@ -114,12 +137,19 @@ public class MessageAdapter extends ArrayAdapter<Message> {
                 LayoutInflater inflater = LayoutInflater.from(context);
                 boolean isSending = isMessageSending(message);
                 boolean isError = message.isError();
+                int thumbSize = WatchUiHelper.dp(context, watchMode ? 50 : 64);
 
                 for (int i = 0; i < images.size(); i++) {
                     final String imgFile = images.get(i);
-                    Bitmap thumb = decodeGeneratedImage(imgFile, 200);
+                    Bitmap thumb = decodeCachedImage(imgFile, 200);
                     if (thumb != null) {
                         View itemView = inflater.inflate(R.layout.item_sent_image, holder.sentImagesContainer, false);
+                        ViewGroup.LayoutParams lp = itemView.getLayoutParams();
+                        if (lp != null) {
+                            lp.width = thumbSize;
+                            lp.height = thumbSize;
+                            itemView.setLayoutParams(lp);
+                        }
                         ImageView iv = (ImageView) itemView.findViewById(R.id.sent_image_thumb);
                         ProgressBar pb = (ProgressBar) itemView.findViewById(R.id.sent_image_loading);
                         TextView badge = (TextView) itemView.findViewById(R.id.sent_image_badge);
@@ -175,8 +205,8 @@ public class MessageAdapter extends ArrayAdapter<Message> {
         return convertView;
     }
 
-    private View getReceivedView(int position, View convertView, ViewGroup parent, Message message) {
-        ReceivedViewHolder holder;
+    private View getReceivedView(int position, View convertView, ViewGroup parent, final Message message) {
+        final ReceivedViewHolder holder;
 
         if (convertView == null) {
             convertView = LayoutInflater.from(getContext())
@@ -184,10 +214,13 @@ public class MessageAdapter extends ArrayAdapter<Message> {
 
             holder = new ReceivedViewHolder();
             holder.messageText = (TextView) convertView.findViewById(R.id.message_text);
-            holder.mathMarkdown = (MathMarkdownView) convertView.findViewById(R.id.message_math);
-            holder.generatedImage = (android.widget.ImageView) convertView.findViewById(R.id.generated_image);
+            holder.mathContainer = (FrameLayout) convertView.findViewById(R.id.message_math_container);
+            holder.generatedImage = (ImageView) convertView.findViewById(R.id.generated_image);
             holder.llm = (TextView) convertView.findViewById(R.id.llm);
             holder.thinkingLayout = (LinearLayout) convertView.findViewById(R.id.thinkingLayout);
+            holder.thinkingHeader = (LinearLayout) convertView.findViewById(R.id.thinkingHeader);
+            holder.thinkingTitle = (TextView) convertView.findViewById(R.id.thinkingTitle);
+            holder.thinkingChevron = (TextView) convertView.findViewById(R.id.thinkingChevron);
             holder.thinkingProcess = (TextView) convertView.findViewById(R.id.thinkingProcess);
             holder.searchLayout = (LinearLayout) convertView.findViewById(R.id.searchLayout);
             holder.searchResultsCount = (TextView) convertView.findViewById(R.id.searchResultsCount);
@@ -202,19 +235,70 @@ public class MessageAdapter extends ArrayAdapter<Message> {
             holder = (ReceivedViewHolder) convertView.getTag();
         }
 
+        boolean watchMode = isWatchMode();
+        int outerPad = WatchUiHelper.dp(context, watchMode ? 4 : 6);
+        convertView.setPadding(outerPad, outerPad, outerPad, outerPad);
+        holder.messageText.setTextSize(watchMode ? 13f : 14f);
+        holder.llm.setTextSize(watchMode ? 11f : 12f);
+        holder.thinkingProcess.setTextSize(watchMode ? 11f : 12f);
+
         String thinkingRaw = message.getThinkingRaw();
         String displayRaw = message.getDisplayRaw();
-        boolean isGenerating = message.getChatId() != null &&
+        final boolean isGenerating = message.getChatId() != null &&
                 message.getGenerationId() != null &&
                 ChatProcessingService.isGenerationActive(
                         message.getChatId(), message.getGenerationId());
 
-        // Thinking Box
+        // Collapsible Claude-style Thinking Box
         if (thinkingRaw != null && thinkingRaw.length() != 0) {
             holder.thinkingLayout.setVisibility(View.VISIBLE);
-            holder.thinkingProcess.setMovementMethod(LinkMovementMethod.getInstance());
-            holder.thinkingProcess.setText(
-                    message.getParsedThinkContent(context, isGenerating));
+            final String msgKey = message.getMessageId();
+            final boolean autoCollapse = isAutoCollapseThinking();
+            boolean expanded = isThinkingExpanded(msgKey, isGenerating, autoCollapse);
+
+            if (holder.thinkingTitle != null) {
+                if (isGenerating) {
+                    holder.thinkingTitle.setText(R.string.thinking_running);
+                } else if (message.getThinkingDurationMs() > 0L) {
+                    holder.thinkingTitle.setText(context.getString(R.string.thinking_duration,
+                            StatsManager.formatDuration(message.getThinkingDurationMs())));
+                } else {
+                    holder.thinkingTitle.setText(R.string.thinking_title);
+                }
+            }
+            if (holder.thinkingChevron != null) {
+                holder.thinkingChevron.setText(expanded ? "▾" : "▸");
+            }
+            holder.thinkingProcess.setVisibility(expanded ? View.VISIBLE : View.GONE);
+            if (expanded) {
+                holder.thinkingProcess.setMovementMethod(LinkMovementMethod.getInstance());
+                holder.thinkingProcess.setText(
+                        message.getParsedThinkContent(context, isGenerating));
+            }
+            if (holder.thinkingHeader != null) {
+                holder.thinkingHeader.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View view) {
+                        boolean currentlyExpanded = holder.thinkingProcess.getVisibility() == View.VISIBLE;
+                        boolean nextExpanded = !currentlyExpanded;
+                        if (nextExpanded) {
+                            expandedThinkingIds.add(msgKey);
+                            collapsedThinkingIds.remove(msgKey);
+                            holder.thinkingProcess.setMovementMethod(LinkMovementMethod.getInstance());
+                            holder.thinkingProcess.setText(
+                                    message.getParsedThinkContent(context, isGenerating));
+                            holder.thinkingProcess.setVisibility(View.VISIBLE);
+                        } else {
+                            collapsedThinkingIds.add(msgKey);
+                            expandedThinkingIds.remove(msgKey);
+                            holder.thinkingProcess.setVisibility(View.GONE);
+                        }
+                        if (holder.thinkingChevron != null) {
+                            holder.thinkingChevron.setText(nextExpanded ? "▾" : "▸");
+                        }
+                    }
+                });
+            }
         } else {
             holder.thinkingLayout.setVisibility(View.GONE);
         }
@@ -298,11 +382,12 @@ public class MessageAdapter extends ArrayAdapter<Message> {
             holder.mcpLayout.setVisibility(View.GONE);
         }
 
-        // Response Box
-        holder.llm.setText(message.getLlm());
+        // Response Box header (model + latency/tokens)
+        holder.llm.setText(formatLlmHeader(message, isGenerating));
+
         String outputImage = message.getOutputImage();
         if (outputImage != null && outputImage.length() > 0) {
-            Bitmap generatedBitmap = decodeGeneratedImage(outputImage, 1024);
+            Bitmap generatedBitmap = decodeCachedImage(outputImage, watchMode ? 512 : 1024);
             if (generatedBitmap != null) {
                 holder.generatedImage.setImageBitmap(generatedBitmap);
                 holder.generatedImage.setVisibility(View.VISIBLE);
@@ -327,46 +412,104 @@ public class MessageAdapter extends ArrayAdapter<Message> {
 
         if (displayRaw != null && displayRaw.length() != 0) {
             holder.response.setVisibility(View.VISIBLE);
-            // Loading a WebView and MathJax for every streamed token is very
-            // expensive on old devices. Render the lightweight native preview
-            // while streaming, then typeset the completed response once.
-            if (!isGenerating && MathMarkdownView.canRender(displayRaw)) {
+            // Lazy MathMarkdownView instantiation avoids allocating WebViews on watch RAM
+            // unless the completed message actually uses delimited LaTeX.
+            if (!isGenerating && MathMarkdownView.canRender(displayRaw) && holder.mathContainer != null) {
                 holder.messageText.setVisibility(View.GONE);
-                holder.mathMarkdown.setVisibility(View.VISIBLE);
-                final MathMarkdownView mathView = holder.mathMarkdown;
+                holder.mathContainer.setVisibility(View.VISIBLE);
+                final MathMarkdownView mathView = getOrCreateMathView(holder);
                 final String mathRaw = displayRaw;
                 final Message boundMessage = message;
-                final ReceivedViewHolder boundHolder = holder;
                 mathView.setRenderErrorListener(new MathMarkdownView.RenderErrorListener() {
                     @Override
                     public void onRenderError() {
                         if (mathRaw.equals(mathView.getMarkdown())) {
-                            mathView.setVisibility(View.GONE);
-                            boundHolder.messageText.setVisibility(View.VISIBLE);
-                            boundHolder.messageText.setMovementMethod(LinkMovementMethod.getInstance());
-                            boundHolder.messageText.setText(
+                            holder.mathContainer.setVisibility(View.GONE);
+                            holder.messageText.setVisibility(View.VISIBLE);
+                            holder.messageText.setMovementMethod(LinkMovementMethod.getInstance());
+                            holder.messageText.setText(
                                     boundMessage.getParsedDisplayContent(context, false));
                         }
                     }
                 });
-                holder.mathMarkdown.setMarkdown(displayRaw);
+                mathView.setMarkdown(displayRaw);
             } else {
-                holder.mathMarkdown.setRenderErrorListener(null);
-                holder.mathMarkdown.setVisibility(View.GONE);
+                if (holder.mathMarkdown != null) {
+                    holder.mathMarkdown.setRenderErrorListener(null);
+                }
+                if (holder.mathContainer != null) {
+                    holder.mathContainer.setVisibility(View.GONE);
+                }
                 holder.messageText.setVisibility(View.VISIBLE);
                 holder.messageText.setMovementMethod(LinkMovementMethod.getInstance());
                 holder.messageText.setText(
                         message.getParsedDisplayContent(context, isGenerating));
             }
         } else {
-            holder.mathMarkdown.setRenderErrorListener(null);
+            if (holder.mathMarkdown != null) {
+                holder.mathMarkdown.setRenderErrorListener(null);
+            }
+            if (holder.mathContainer != null) {
+                holder.mathContainer.setVisibility(View.GONE);
+            }
             holder.response.setVisibility(holder.generatedImage.getVisibility() == View.VISIBLE ? View.VISIBLE : View.GONE);
-            holder.mathMarkdown.setVisibility(View.GONE);
             holder.messageText.setVisibility(View.VISIBLE);
             holder.messageText.setText("");
         }
 
         return convertView;
+    }
+
+    private MathMarkdownView getOrCreateMathView(ReceivedViewHolder holder) {
+        if (holder.mathMarkdown == null) {
+            holder.mathMarkdown = new MathMarkdownView(context);
+            holder.mathContainer.addView(holder.mathMarkdown, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.FILL_PARENT, 1));
+        }
+        return holder.mathMarkdown;
+    }
+
+    private boolean isThinkingExpanded(String msgKey, boolean isGenerating, boolean autoCollapse) {
+        if (isGenerating) {
+            return !collapsedThinkingIds.contains(msgKey);
+        }
+        if (autoCollapse) {
+            return expandedThinkingIds.contains(msgKey);
+        }
+        return !collapsedThinkingIds.contains(msgKey);
+    }
+
+    private boolean isWatchMode() {
+        try {
+            return WatchUiHelper.isWatchMode(context,
+                    ConfigManager.getInstance(context).getWatchMode());
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private boolean isAutoCollapseThinking() {
+        try {
+            return ConfigManager.getInstance(context).isAutoCollapseThinking();
+        } catch (Exception ignored) {
+            return true;
+        }
+    }
+
+    private static String formatLlmHeader(Message message, boolean isGenerating) {
+        String name = message.getLlm() == null ? "" : message.getLlm();
+        if (isGenerating || message.isError()) return name;
+        StringBuilder sb = new StringBuilder(name);
+        if (message.getLatencyMs() > 0L) {
+            if (sb.length() > 0) sb.append(" · ");
+            sb.append(StatsManager.formatDuration(message.getLatencyMs()));
+        }
+        int outTokens = message.getCompletionTokens() + message.getThoughtTokens();
+        if (outTokens > 0) {
+            if (sb.length() > 0) sb.append(" · ");
+            sb.append(outTokens).append(" tok");
+        }
+        return sb.toString();
     }
 
     private static class SentViewHolder {
@@ -376,10 +519,14 @@ public class MessageAdapter extends ArrayAdapter<Message> {
 
     private static class ReceivedViewHolder {
         TextView messageText;
+        FrameLayout mathContainer;
         MathMarkdownView mathMarkdown;
-        android.widget.ImageView generatedImage;
+        ImageView generatedImage;
         TextView llm;
         LinearLayout thinkingLayout;
+        LinearLayout thinkingHeader;
+        TextView thinkingTitle;
+        TextView thinkingChevron;
         TextView thinkingProcess;
         LinearLayout searchLayout;
         TextView searchResultsCount;
@@ -389,6 +536,24 @@ public class MessageAdapter extends ArrayAdapter<Message> {
         LinearLayout mcpLayout;
         TextView mcpActions;
         View response;
+    }
+
+    private Bitmap decodeCachedImage(String fileName, int maxDimension) {
+        if (fileName == null) return null;
+        String cacheKey = fileName + ":" + maxDimension;
+        synchronized (thumbCache) {
+            Bitmap cached = thumbCache.get(cacheKey);
+            if (cached != null && !cached.isRecycled()) {
+                return cached;
+            }
+        }
+        Bitmap decoded = decodeGeneratedImage(fileName, maxDimension);
+        if (decoded != null) {
+            synchronized (thumbCache) {
+                thumbCache.put(cacheKey, decoded);
+            }
+        }
+        return decoded;
     }
 
     private Bitmap decodeGeneratedImage(String fileName, int maxDimension) {
@@ -412,6 +577,8 @@ public class MessageAdapter extends ArrayAdapter<Message> {
             return BitmapFactory.decodeStream(input, null, options);
         } catch (Exception ignored) {
             return null;
+        } catch (OutOfMemoryError ignored) {
+            return null;
         } finally {
             if (input != null) {
                 try { input.close(); } catch (IOException ignored) {}
@@ -422,7 +589,7 @@ public class MessageAdapter extends ArrayAdapter<Message> {
     private void showGeneratedImage(String fileName) {
         Bitmap image = decodeGeneratedImage(fileName, 1600);
         if (image == null) return;
-        android.widget.ImageView view = new android.widget.ImageView(context);
+        ImageView view = new ImageView(context);
         view.setImageBitmap(image);
         view.setAdjustViewBounds(true);
         new AlertDialog.Builder(context)

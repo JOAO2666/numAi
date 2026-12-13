@@ -3,9 +3,13 @@ package io.github.gohoski.numai.api;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 public class ApiManager {
+    public static final String GOOGLE_AI_STUDIO_URL =
+            "https://generativelanguage.googleapis.com/v1beta";
+
     private static final Map<String, String>
             NAME_TO_URL = new LinkedHashMap<String, String>(),
             URL_TO_NAME = new LinkedHashMap<String, String>(),
@@ -29,8 +33,7 @@ public class ApiManager {
                 "https://api.fireworks.ai/inference/v1");
         addApi("DeepInfra", "deepinfra", "https://api.deepinfra.com/v1/openai");
         addApi("Hugging Face", "hugging_face", "https://router.huggingface.co/v1");
-        addApi("Google AI Studio", "google_ai_studio",
-                "https://generativelanguage.googleapis.com/v1beta/openai");
+        addApi("Google AI Studio", "google_ai_studio", GOOGLE_AI_STUDIO_URL);
         addApi("Z.ai", "z_ai", "https://api.z.ai/api/paas/v4");
         addApi("BigModel (Z.ai China)", "bigmodel_zh",
                 "https://open.bigmodel.cn/api/paas/v4");
@@ -72,17 +75,35 @@ public class ApiManager {
 
     private static String stableCustomId(String url) {
         if (url == null || url.length() == 0) return "custom_empty";
-        return "custom_" + Integer.toHexString(url.trim().toLowerCase().hashCode());
+        return "custom_" + Integer.toHexString(url.trim().toLowerCase(Locale.US).hashCode());
     }
 
     public static String normalizeUrl(String url) {
-        if ("http://api.z.ai/api/paas/v4".equals(url)) {
+        if (url == null) return null;
+        String trimmed = url.trim();
+        if ("http://api.z.ai/api/paas/v4".equals(trimmed)) {
             return "https://api.z.ai/api/paas/v4";
         }
-        if ("http://open.bigmodel.cn/api/paas/v4".equals(url)) {
+        if ("http://open.bigmodel.cn/api/paas/v4".equals(trimmed)) {
             return "https://open.bigmodel.cn/api/paas/v4";
         }
-        return url;
+        if ("https://generativelanguage.googleapis.com/v1beta/openai".equals(trimmed)
+                || "https://generativelanguage.googleapis.com/v1beta/openai/".equals(trimmed)
+                || "https://generativelanguage.googleapis.com/v1beta/".equals(trimmed)
+                || "https://generativelanguage.googleapis.com".equals(trimmed)
+                || "https://generativelanguage.googleapis.com/".equals(trimmed)) {
+            return GOOGLE_AI_STUDIO_URL;
+        }
+        return trimmed;
+    }
+
+    public static boolean isGeminiNativeUrl(String url) {
+        String normalized = normalizeUrl(url);
+        if (normalized == null || normalized.length() == 0) return false;
+        String lower = normalized.toLowerCase(Locale.US);
+        if (lower.indexOf("/openai") >= 0) return false;
+        return lower.startsWith("https://generativelanguage.googleapis.com/v1")
+                || lower.startsWith("https://aiplatform.googleapis.com/");
     }
 
     public static List<String> getAllApiNames() {

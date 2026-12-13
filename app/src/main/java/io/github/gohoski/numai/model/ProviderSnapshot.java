@@ -14,12 +14,23 @@ public class ProviderSnapshot {
     private final String searchEngine;
     private final boolean webFetchEnabled;
     private final boolean disableToolsWithImage;
+    private final String responseStyle;
 
     public ProviderSnapshot(String providerId, String baseUrl, String apiKey,
             String chatModel, String thinkingModel, boolean shrinkThink,
             String systemPrompt, int updateDelay, boolean webSearchEnabled,
             String searchEngine, boolean webFetchEnabled,
             boolean disableToolsWithImage) {
+        this(providerId, baseUrl, apiKey, chatModel, thinkingModel, shrinkThink,
+                systemPrompt, updateDelay, webSearchEnabled, searchEngine,
+                webFetchEnabled, disableToolsWithImage, "normal");
+    }
+
+    public ProviderSnapshot(String providerId, String baseUrl, String apiKey,
+            String chatModel, String thinkingModel, boolean shrinkThink,
+            String systemPrompt, int updateDelay, boolean webSearchEnabled,
+            String searchEngine, boolean webFetchEnabled,
+            boolean disableToolsWithImage, String responseStyle) {
         this.providerId = providerId == null ? "" : providerId;
         this.baseUrl = baseUrl == null ? "" : baseUrl;
         this.apiKey = apiKey == null ? "" : apiKey;
@@ -32,6 +43,8 @@ public class ProviderSnapshot {
         this.searchEngine = searchEngine == null ? "bing" : searchEngine;
         this.webFetchEnabled = webFetchEnabled;
         this.disableToolsWithImage = disableToolsWithImage;
+        this.responseStyle = (responseStyle == null || responseStyle.trim().length() == 0) ?
+                "normal" : responseStyle.trim();
     }
 
     public String getProviderId() { return providerId; }
@@ -46,4 +59,5 @@ public class ProviderSnapshot {
     public String getSearchEngine() { return searchEngine; }
     public boolean isWebFetchEnabled() { return webFetchEnabled; }
     public boolean isDisableToolsWithImage() { return disableToolsWithImage; }
+    public String getResponseStyle() { return responseStyle; }
 }

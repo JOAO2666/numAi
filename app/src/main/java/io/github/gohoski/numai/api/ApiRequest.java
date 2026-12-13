@@ -15,6 +15,7 @@ public class ApiRequest {
     private String baseUrl;
     private String apiKey;
     private int readTimeout = 15000;
+    private boolean bearerAuth = true;
 
     public ApiRequest(String endpoint, String method) {
         this.endpoint = endpoint;
@@ -59,6 +60,12 @@ public class ApiRequest {
     public void setApiKey(String apiKey) {
         this.apiKey = apiKey;
     }
+
+    public void setBearerAuth(boolean bearerAuth) {
+        this.bearerAuth = bearerAuth;
+    }
+
+    public boolean isBearerAuth() { return bearerAuth; }
 
     public int getReadTimeout() { return readTimeout; }
 

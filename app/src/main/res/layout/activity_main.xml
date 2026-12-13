@@ -5,14 +5,86 @@
     android:layout_height="fill_parent"
     android:orientation="vertical">
 
+    <LinearLayout
+        android:id="@+id/quick_header_bar"
+        android:layout_width="fill_parent"
+        android:layout_height="wrap_content"
+        android:layout_alignParentTop="true"
+        android:background="#14181F"
+        android:orientation="vertical">
+
+        <LinearLayout
+            android:id="@+id/quick_header_row"
+            android:layout_width="fill_parent"
+            android:layout_height="34dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingLeft="8dp"
+            android:paddingRight="4dp">
+
+            <TextView
+                android:id="@+id/active_model_chip"
+                android:layout_width="0dp"
+                android:layout_height="fill_parent"
+                android:layout_weight="1"
+                android:clickable="true"
+                android:ellipsize="middle"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:singleLine="true"
+                android:text="@string/no_model_selected"
+                android:textColor="#E2E8F0"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/quick_new_chat"
+                android:layout_width="wrap_content"
+                android:layout_height="fill_parent"
+                android:clickable="true"
+                android:contentDescription="@string/new_chat"
+                android:focusable="true"
+                android:gravity="center"
+                android:minWidth="32dp"
+                android:paddingLeft="8dp"
+                android:paddingRight="8dp"
+                android:text="@string/new_chat_short"
+                android:textColor="#64B5F6"
+                android:textSize="17sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/quick_menu_btn"
+                android:layout_width="wrap_content"
+                android:layout_height="fill_parent"
+                android:clickable="true"
+                android:contentDescription="@string/more_options"
+                android:focusable="true"
+                android:gravity="center"
+                android:minWidth="32dp"
+                android:paddingLeft="8dp"
+                android:paddingRight="8dp"
+                android:text="⋮"
+                android:textColor="#CBD5E1"
+                android:textSize="17sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <View
+            android:layout_width="fill_parent"
+            android:layout_height="1dp"
+            android:background="#252C38" />
+    </LinearLayout>
+
     <ListView
         android:id="@+id/messages_list"
         android:layout_width="fill_parent"
         android:layout_height="fill_parent"
+        android:layout_below="@+id/quick_header_bar"
         android:layout_above="@+id/input_layout"
         android:divider="@null"
         android:dividerHeight="0dp"
-        android:padding="8dp"
+        android:padding="6dp"
         android:stackFromBottom="false"
         android:cacheColorHint="@android:color/transparent"
         android:transcriptMode="alwaysScroll"
@@ -23,27 +95,35 @@
         android:id="@+id/hello_layout"
         android:layout_width="fill_parent"
         android:layout_height="fill_parent"
+        android:layout_below="@+id/quick_header_bar"
         android:layout_above="@+id/input_layout">
         <LinearLayout
             android:layout_width="fill_parent"
             android:layout_height="wrap_content"
             android:layout_gravity="center"
-            android:orientation="vertical">
+            android:orientation="vertical"
+            android:padding="8dp">
             <TextView
+                android:id="@+id/hello_title"
                 android:layout_width="fill_parent"
                 android:layout_height="wrap_content"
                 android:text="@string/hello_user"
                 android:gravity="center"
                 android:textStyle="bold"
-                android:textSize="20sp"
+                android:textSize="18sp"
                 android:paddingBottom="6dp"/>
             <ImageView
-                android:layout_width="130dp"
-                android:layout_height="130dp"
+                android:layout_width="96dp"
+                android:layout_height="96dp"
                 android:src="@drawable/bugdroid"
                 android:layout_gravity="center"
-                android:paddingBottom="16dp"
+                android:paddingBottom="10dp"
                 android:id="@+id/bugdroid"/>
+            <FrameLayout
+                android:id="@+id/quick_prompts_wrapper"
+                android:layout_width="fill_parent"
+                android:layout_height="wrap_content"
+                android:paddingTop="4dp" />
         </LinearLayout>
     </FrameLayout>
 
@@ -58,9 +138,9 @@
             android:id="@+id/attachment_preview_wrapper"
             android:layout_width="fill_parent"
             android:layout_height="wrap_content"
-            android:paddingLeft="8dp"
-            android:paddingRight="8dp"
-            android:paddingTop="6dp"
+            android:paddingLeft="6dp"
+            android:paddingRight="6dp"
+            android:paddingTop="4dp"
             android:paddingBottom="2dp"
             android:visibility="gone" />
 
@@ -74,8 +154,11 @@
             android:orientation="horizontal" />
 
         <LinearLayout
+            android:id="@+id/action_bar_row"
             android:layout_width="fill_parent"
-            android:layout_height="48dp">
+            android:layout_height="46dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
             <FrameLayout
                 android:layout_width="wrap_content"
@@ -92,54 +175,62 @@
                     android:layout_height="wrap_content"
                     android:layout_gravity="top|end"
                     android:background="@drawable/imgcount"
-                    android:textSize="12sp"
+                    android:textSize="11sp"
                     android:textColor="@android:color/white"
                     android:gravity="center"
-                    android:paddingBottom="4dp"
-                    android:paddingTop="4dp"
-                    android:paddingLeft="5dp"
-                    android:paddingRight="5dp"
-                    android:width="22dp"
-                    android:height="22dp"
+                    android:paddingBottom="2dp"
+                    android:paddingTop="2dp"
+                    android:paddingLeft="4dp"
+                    android:paddingRight="4dp"
+                    android:width="20dp"
+                    android:height="20dp"
                     android:contentDescription="@string/clear_attachments"
-                    android:visibility="gone"
-                    />
+                    android:visibility="gone" />
             </FrameLayout>
 
-            <ToggleButton
-                android:layout_width="wrap_content"
-                android:layout_height="fill_parent"
-                android:textOn="@string/thinking"
-                android:textOff="@string/thinking"
-                android:checked="false"
-                android:paddingLeft="12dp"
-                android:paddingRight="12dp"
-                android:layout_marginBottom="0dp"
-                android:id="@+id/thinking"
-                android:visibility="visible"/>
-
-            <ToggleButton
-                android:id="@+id/image_generation"
-                android:layout_width="wrap_content"
-                android:layout_height="fill_parent"
-                android:textOn="@string/gemini_image_toggle"
-                android:textOff="@string/gemini_image_toggle"
-                android:checked="false"
-                android:paddingLeft="8dp"
-                android:paddingRight="8dp" />
-
-            <CheckBox
-                android:layout_width="wrap_content"
-                android:layout_height="fill_parent"
-                android:text="@string/thinking"
-                android:checked="false"
-                android:visibility="gone"/>
-
-            <!-- We can use a View (API 1) the same way as a Space (API 14) -->
-            <View
+            <FrameLayout
+                android:id="@+id/middle_controls_wrapper"
                 android:layout_width="0dp"
-                android:layout_height="0dp"
-                android:layout_weight="1"/>
+                android:layout_height="fill_parent"
+                android:layout_weight="1">
+
+                <LinearLayout
+                    android:id="@+id/middle_controls_container"
+                    android:layout_width="wrap_content"
+                    android:layout_height="fill_parent"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <ImageButton
+                        android:id="@+id/mic_button"
+                        android:layout_width="wrap_content"
+                        android:layout_height="fill_parent"
+                        android:contentDescription="@string/voice_input"
+                        android:visibility="gone" />
+
+                    <ToggleButton
+                        android:layout_width="wrap_content"
+                        android:layout_height="fill_parent"
+                        android:textOn="@string/thinking"
+                        android:textOff="@string/thinking"
+                        android:checked="false"
+                        android:paddingLeft="10dp"
+                        android:paddingRight="10dp"
+                        android:layout_marginBottom="0dp"
+                        android:id="@+id/thinking"
+                        android:visibility="visible"/>
+
+                    <ToggleButton
+                        android:id="@+id/image_generation"
+                        android:layout_width="wrap_content"
+                        android:layout_height="fill_parent"
+                        android:textOn="@string/gemini_image_toggle"
+                        android:textOff="@string/gemini_image_toggle"
+                        android:checked="false"
+                        android:paddingLeft="8dp"
+                        android:paddingRight="8dp" />
+                </LinearLayout>
+            </FrameLayout>
 
             <ProgressBar
                 android:layout_width="wrap_content"

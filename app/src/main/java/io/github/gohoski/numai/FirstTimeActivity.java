@@ -154,10 +154,11 @@ public class FirstTimeActivity extends Activity {
         displayProviderNames.clear();
         guideResources.clear();
         boolean isDonut = getSdkVersion() >= 4;
-        addProviderOption("VoidAI", isDonut, R.string.guide_voidai);
+        addProviderOption("Google AI Studio", isDonut, R.string.guide_google_ai_studio);
+        addProviderOption("VoidAI", false, R.string.guide_voidai);
         addProviderOption("Ollama Cloud", !isDonut, R.string.guide_ollama_cloud);
-        addProviderOption("OpenCode Zen", isDonut, R.string.guide_opencode_zen);
-        int recommendedIndex = isDonut ? 0 : 1;
+        addProviderOption("OpenCode Zen", false, R.string.guide_opencode_zen);
+        int recommendedIndex = isDonut ? 0 : 2;
         ArrayAdapter<String> adapter = new ArrayAdapter<String>(
                 context,
                 android.R.layout.simple_spinner_item,
@@ -165,9 +166,6 @@ public class FirstTimeActivity extends Activity {
         );
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         providerGuideSpinner.setAdapter(adapter);
-        if (providerKeySpinner != null && recommendedIndex < providerKeySpinner.getCount()) {
-            providerKeySpinner.setSelection(recommendedIndex);
-        }
         providerGuideSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override
             public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
@@ -184,8 +182,8 @@ public class FirstTimeActivity extends Activity {
         nextButton2.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 int selectedIndex = providerGuideSpinner.getSelectedItemPosition();
-                if (providerKeySpinner != null && selectedIndex >= 0 && selectedIndex < providerKeySpinner.getCount()) {
-                    providerKeySpinner.setSelection(selectedIndex);
+                if (providerKeySpinner != null && selectedIndex >= 0 && selectedIndex < rawProviderNames.size()) {
+                    selectProviderSpinnerByName(providerKeySpinner, rawProviderNames.get(selectedIndex));
                 }
                 showNextScreen();
             }
@@ -205,8 +203,8 @@ public class FirstTimeActivity extends Activity {
                 if (keyText != null) keyText.setText(apiConfig.getConfig().getApiKey());
             }
         });
-        if (recommendedIndex < providerKeySpinner.getCount()) {
-            providerKeySpinner.setSelection(recommendedIndex);
+        if (recommendedIndex >= 0 && recommendedIndex < rawProviderNames.size()) {
+            selectProviderSpinnerByName(providerKeySpinner, rawProviderNames.get(recommendedIndex));
         }
 
         backButton3.setOnClickListener(new View.OnClickListener() {
@@ -271,6 +269,17 @@ public class FirstTimeActivity extends Activity {
     private void updateGuideContent(int position) {
         guideTitleText.setText(rawProviderNames.get(position));
         guideContentText.setText(guideResources.get(position));
+    }
+
+    private void selectProviderSpinnerByName(Spinner spinner, String providerName) {
+        if (spinner == null || providerName == null || spinner.getAdapter() == null) return;
+        for (int i = 0; i < spinner.getCount(); i++) {
+            Object item = spinner.getItemAtPosition(i);
+            if (item != null && providerName.equals(item.toString())) {
+                spinner.setSelection(i);
+                return;
+            }
+        }
     }
 
     @Override

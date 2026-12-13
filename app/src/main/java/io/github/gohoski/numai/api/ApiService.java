@@ -8,7 +8,9 @@ import java.io.ByteArrayOutputStream;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 import cc.nnproject.json.JSON;
 import cc.nnproject.json.JSONArray;
@@ -56,83 +58,71 @@ public class ApiService {
             @Override
             public void run() {
                 try {
+                    String chosenModel = thinking ? requestSnapshot.getThinkingModel() :
+                            requestSnapshot.getChatModel();
+                    if ((chosenModel == null || chosenModel.trim().length() == 0) && thinking) {
+                        chosenModel = requestSnapshot.getChatModel();
+                    }
+                    final String model = chosenModel == null ? "" : chosenModel.trim();
+                    final boolean isGeminiNative = ApiManager.isGeminiNativeUrl(requestSnapshot.getBaseUrl());
+                    final boolean hasImg = hasInputImages(msg);
+                    final JSONArray tools = buildToolsArray(requestSnapshot, hasImg, externalTools);
+                    final String systemStr = buildSystemPrompt(requestSnapshot);
+
+                    if (isGeminiNative) {
+                        JSONObject body = GeminiNativeProtocol.buildGenerateContentRequest(
+                                systemStr,
+                                msg,
+                                thinking,
+                                tools.size() > 0 ? tools : null,
+                                new GeminiNativeProtocol.ImageDataResolver() {
+                                    @Override
+                                    public String resolveDataUrl(String imageRef) {
+                                        return getBase64FromFilename(ctx, imageRef);
+                                    }
+                                });
+                        boolean sentTools = body.has("tools");
+                        ApiResponse response = null;
+                        String errorBody = null;
+                        for (int attempt = 0; attempt < 3; attempt++) {
+                            response = apiClient.execute(newGeminiChatRequest(requestSnapshot, model, body));
+                            if (response.isSuccessful()) break;
+                            errorBody = readResponseBody(response);
+                            if (sentTools && GeminiNativeProtocol.shouldRetryWithoutTools(
+                                    response.getStatusCode(), errorBody)) {
+                                body.remove("tools");
+                                sentTools = false;
+                                continue;
+                            }
+                            if (hasGeminiThinkingOptions(body) &&
+                                    GeminiNativeProtocol.shouldRetryWithoutThinking(
+                                            response.getStatusCode(), errorBody)) {
+                                removeGeminiThinkingOptions(body);
+                                continue;
+                            }
+                            break;
+                        }
+                        if (response != null && response.isSuccessful()) {
+                            deliverSuccess(callback, new ApiResult(model, response.getBody()));
+                        } else {
+                            int status = response != null ? response.getStatusCode() : 0;
+                            deliverError(callback, new ApiError(ctx.getString(
+                                    hasImg ? R.string.fail_send_vision : R.string.fail_send,
+                                    status + " " + providerError(errorBody, requestSnapshot.getApiKey()))));
+                        }
+                        return;
+                    }
+
                     boolean[] hasImgHolder = new boolean[]{false};
-                    JSONArray messages = buildMessages(msg, hasImgHolder, requestSnapshot);
-                    boolean hasImg = hasImgHolder[0];
+                    JSONArray messages = buildMessages(msg, hasImgHolder, requestSnapshot, systemStr);
+                    boolean openAiHasImg = hasImgHolder[0];
 
                     JSONObject body = new JSONObject();
-                    final String model = thinking ? requestSnapshot.getThinkingModel() :
-                            requestSnapshot.getChatModel();
                     body.put("model", model);
                     body.put("messages", messages);
                     body.put("stream", true);
 
-                    if (!(hasImg && requestSnapshot.isDisableToolsWithImage())) {
-                        JSONArray tools = new JSONArray();
-
-                        if (requestSnapshot.isWebSearchEnabled()) {
-                            JSONObject tool = new JSONObject();
-                            tool.put("type", "function");
-
-                            JSONObject function = new JSONObject();
-                            function.put("name", "web_search");
-                            function.put("description", "Mandatory tool to fetch real-time facts, tech tutorials, and software compatibility info. Must be executed prior to answering any factual or technical user query!");
-
-                            JSONObject parameters = new JSONObject();
-                            parameters.put("type", "object");
-
-                            JSONObject properties = new JSONObject();
-                            JSONObject queryProp = new JSONObject();
-                            queryProp.put("type", "string");
-                            queryProp.put("description", "Search query keywords");
-                            properties.put("query", queryProp);
-
-                            parameters.put("properties", properties);
-                            JSONArray required = new JSONArray();
-                            required.add("query");
-                            parameters.put("required", required);
-
-                            function.put("parameters", parameters);
-                            tool.put("function", function);
-                            tools.add(tool);
-                        }
-
-                        if (requestSnapshot.isWebFetchEnabled()) {
-                            JSONObject fetchTool = new JSONObject();
-                            fetchTool.put("type", "function");
-
-                            JSONObject fetchFunction = new JSONObject();
-                            fetchFunction.put("name", "web_fetch");
-                            fetchFunction.put("description", "Fetches and extracts full text content from a target web page URL as clean Markdown to read articles, documentation, or news.");
-
-                            JSONObject fetchParams = new JSONObject();
-                            fetchParams.put("type", "object");
-
-                            JSONObject fetchProps = new JSONObject();
-                            JSONObject urlProp = new JSONObject();
-                            urlProp.put("type", "string");
-                            urlProp.put("description", "Target URL to fetch and read");
-                            fetchProps.put("url", urlProp);
-
-                            fetchParams.put("properties", fetchProps);
-                            JSONArray fetchRequired = new JSONArray();
-                            fetchRequired.add("url");
-                            fetchParams.put("required", fetchRequired);
-
-                            fetchFunction.put("parameters", fetchParams);
-                            fetchTool.put("function", fetchFunction);
-                            tools.add(fetchTool);
-                        }
-
-                        if (externalTools != null) {
-                            for (int i = 0; i < externalTools.size(); i++) {
-                                JSONObject external = externalTools.getObject(i);
-                                if (external != null) tools.add(external);
-                            }
-                        }
-
-                        if (tools.size() > 0) body.put("tools", tools);
-                    }
+                    if (tools.size() > 0) body.put("tools", tools);
 
                     if (thinking) {
                         switch (requestSnapshot.getBaseUrl()) {
@@ -156,7 +146,7 @@ public class ApiService {
                             case "https://dashscope-intl.aliyuncs.com/compatible-mode/v1":
                                 body.put("enable_thinking", true); break;
                             case "https://api.groq.com/openai/v1":
-                                String lowerModel = model == null ? "" : model.toLowerCase();
+                                String lowerModel = model.toLowerCase();
                                 if (lowerModel.indexOf("gpt-oss") >= 0 ||
                                         lowerModel.indexOf("qwen3.8") >= 0) {
                                     body.put("reasoning_effort", "high");
@@ -189,13 +179,13 @@ public class ApiService {
                         }
                         break;
                     }
-                    if (response.isSuccessful()) {
+                    if (response != null && response.isSuccessful()) {
                         deliverSuccess(callback, new ApiResult(model, response.getBody()));
                     } else {
+                        int status = response != null ? response.getStatusCode() : 0;
                         deliverError(callback, new ApiError(ctx.getString(
-                                hasImg ? R.string.fail_send_vision : R.string.fail_send,
-                                response.getStatusCode() + " " +
-                                        providerError(errorBody, requestSnapshot.getApiKey()))));
+                                openAiHasImg ? R.string.fail_send_vision : R.string.fail_send,
+                                status + " " + providerError(errorBody, requestSnapshot.getApiKey()))));
                     }
                 } catch (ApiError e) {
                     deliverError(callback, e);
@@ -207,6 +197,113 @@ public class ApiService {
         }).start();
     }
 
+    private JSONArray buildToolsArray(ProviderSnapshot requestSnapshot, boolean hasImg,
+            JSONArray externalTools) {
+        JSONArray tools = new JSONArray();
+        if (hasImg && requestSnapshot.isDisableToolsWithImage()) {
+            return tools;
+        }
+        if (requestSnapshot.isWebSearchEnabled()) {
+            JSONObject tool = new JSONObject();
+            tool.put("type", "function");
+
+            JSONObject function = new JSONObject();
+            function.put("name", "web_search");
+            function.put("description", "Mandatory tool to fetch real-time facts, tech tutorials, and software compatibility info. Must be executed prior to answering any factual or technical user query!");
+
+            JSONObject parameters = new JSONObject();
+            parameters.put("type", "object");
+
+            JSONObject properties = new JSONObject();
+            JSONObject queryProp = new JSONObject();
+            queryProp.put("type", "string");
+            queryProp.put("description", "Search query keywords");
+            properties.put("query", queryProp);
+
+            parameters.put("properties", properties);
+            JSONArray required = new JSONArray();
+            required.add("query");
+            parameters.put("required", required);
+
+            function.put("parameters", parameters);
+            tool.put("function", function);
+            tools.add(tool);
+        }
+
+        if (requestSnapshot.isWebFetchEnabled()) {
+            JSONObject fetchTool = new JSONObject();
+            fetchTool.put("type", "function");
+
+            JSONObject fetchFunction = new JSONObject();
+            fetchFunction.put("name", "web_fetch");
+            fetchFunction.put("description", "Fetches and extracts full text content from a target web page URL as clean Markdown to read articles, documentation, or news.");
+
+            JSONObject fetchParams = new JSONObject();
+            fetchParams.put("type", "object");
+
+            JSONObject fetchProps = new JSONObject();
+            JSONObject urlProp = new JSONObject();
+            urlProp.put("type", "string");
+            urlProp.put("description", "Target URL to fetch and read");
+            fetchProps.put("url", urlProp);
+
+            fetchParams.put("properties", fetchProps);
+            JSONArray fetchRequired = new JSONArray();
+            fetchRequired.add("url");
+            fetchParams.put("required", fetchRequired);
+
+            fetchFunction.put("parameters", fetchParams);
+            fetchTool.put("function", fetchFunction);
+            tools.add(fetchTool);
+        }
+
+        if (externalTools != null) {
+            for (int i = 0; i < externalTools.size(); i++) {
+                JSONObject external = externalTools.getObject(i);
+                if (external != null) tools.add(external);
+            }
+        }
+        return tools;
+    }
+
+    private String buildSystemPrompt(ProviderSnapshot snapshot) {
+        StringBuilder sb = new StringBuilder();
+        String userSys = snapshot.getSystemPrompt();
+        if (userSys != null && userSys.trim().length() > 0) {
+            sb.append(userSys.trim());
+        }
+        String style = snapshot.getResponseStyle();
+        String styleInstruction = null;
+        if ("concise".equalsIgnoreCase(style)) {
+            styleInstruction = ctx.getString(R.string.style_instruction_concise);
+        } else if ("technical".equalsIgnoreCase(style)) {
+            styleInstruction = ctx.getString(R.string.style_instruction_technical);
+        } else if ("explanatory".equalsIgnoreCase(style)) {
+            styleInstruction = ctx.getString(R.string.style_instruction_explanatory);
+        }
+        if (styleInstruction != null && styleInstruction.trim().length() > 0) {
+            if (sb.length() > 0) sb.append("\n\n");
+            sb.append(styleInstruction.trim());
+        }
+        String latexInstruction = ctx.getString(R.string.latex_system_instruction);
+        if (latexInstruction != null && latexInstruction.trim().length() > 0) {
+            if (sb.length() > 0) sb.append("\n\n");
+            sb.append(latexInstruction.trim());
+        }
+        return sb.toString();
+    }
+
+    private static boolean hasInputImages(List<Message> messages) {
+        if (messages == null) return false;
+        for (int i = 0; i < messages.size(); i++) {
+            Message m = messages.get(i);
+            if (m != null && m.getInputImages() != null && !m.getInputImages().isEmpty()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private ApiRequest newChatRequest(ProviderSnapshot snapshot, JSONObject body) {
         ApiRequest request = new ApiRequest(snapshot.getBaseUrl(),
                 "/chat/completions", "POST");
@@ -215,6 +312,17 @@ public class ApiService {
         // a large MCP catalog. Keep ordinary requests fast to fail, but allow
         // up to two minutes when tools are present.
         request.setReadTimeout(body.has("tools") ? 120000 : 40000);
+        request.setBody(body.toString());
+        return request;
+    }
+
+    private ApiRequest newGeminiChatRequest(ProviderSnapshot snapshot, String model, JSONObject body) {
+        ApiRequest request = new ApiRequest(snapshot.getBaseUrl(),
+                GeminiNativeProtocol.buildStreamEndpoint(model), "POST");
+        request.setBearerAuth(false);
+        request.addHeader("x-goog-api-key", snapshot.getApiKey());
+        request.addHeader("Accept", "text/event-stream");
+        request.setReadTimeout(body.has("tools") ? 120000 : 45000);
         request.setBody(body.toString());
         return request;
     }
@@ -260,13 +368,22 @@ public class ApiService {
         body.remove("enable_thinking");
     }
 
+    private static boolean hasGeminiThinkingOptions(JSONObject body) {
+        JSONObject gen = body.getNullableObject("generationConfig");
+        return gen != null && gen.has("thinkingConfig");
+    }
+
+    private static void removeGeminiThinkingOptions(JSONObject body) {
+        JSONObject gen = body.getNullableObject("generationConfig");
+        if (gen != null) {
+            gen.remove("thinkingConfig");
+            if (gen.isEmpty()) body.remove("generationConfig");
+        }
+    }
+
     private JSONArray buildMessages(List<Message> rawMessages, boolean[] hasImgHolder,
-            ProviderSnapshot snapshot) {
+            ProviderSnapshot snapshot, String systemStr) {
         JSONArray messages = new JSONArray();
-        String systemStr = snapshot.getSystemPrompt();
-        String latexInstruction = ctx.getString(R.string.latex_system_instruction);
-        if (systemStr == null || systemStr.trim().length() == 0) systemStr = latexInstruction;
-        else systemStr = systemStr.trim() + "\n\n" + latexInstruction;
         JSONObject system = new JSONObject();
         system.put("role", "system");
         system.put("content", systemStr);
@@ -394,11 +511,20 @@ public class ApiService {
     }
 
     public void getModelInfos(final ApiCallback<ArrayList<ModelInfo>> callback) {
-        final ProviderSnapshot requestSnapshot = config.createSnapshot();
+        getModelInfos(config.createSnapshot(), callback);
+    }
+
+    public void getModelInfos(final ProviderSnapshot customSnapshot, final ApiCallback<ArrayList<ModelInfo>> callback) {
+        final ProviderSnapshot requestSnapshot = customSnapshot == null ?
+                config.createSnapshot() : customSnapshot;
         new Thread(new Runnable() {
             @Override
             public void run() {
                 try {
+                    if (ApiManager.isGeminiNativeUrl(requestSnapshot.getBaseUrl())) {
+                        fetchGeminiModelInfos(requestSnapshot, callback);
+                        return;
+                    }
                     ApiRequest request = new ApiRequest(requestSnapshot.getBaseUrl(), "/models", "GET");
                     request.setApiKey(requestSnapshot.getApiKey());
                     ApiResponse apiResponse = apiClient.execute(request);
@@ -438,6 +564,53 @@ public class ApiService {
                 }
             }
         }).start();
+    }
+
+    private void fetchGeminiModelInfos(ProviderSnapshot requestSnapshot,
+            ApiCallback<ArrayList<ModelInfo>> callback) throws Exception {
+        ArrayList<ModelInfo> models = new ArrayList<ModelInfo>();
+        Set<String> seen = new HashSet<String>();
+        String pageToken = null;
+        int pageCount = 0;
+
+        do {
+            ApiRequest request = new ApiRequest(requestSnapshot.getBaseUrl(),
+                    GeminiNativeProtocol.buildModelsEndpoint(pageToken), "GET");
+            request.setBearerAuth(false);
+            request.addHeader("x-goog-api-key", requestSnapshot.getApiKey());
+            request.setReadTimeout(30000);
+
+            ApiResponse apiResponse = apiClient.execute(request);
+            String response = readResponseBody(apiResponse);
+            if (!apiResponse.isSuccessful()) {
+                deliverError(callback, new ApiError(apiResponse.getStatusCode() + " " +
+                        providerError(response, requestSnapshot.getApiKey())));
+                return;
+            }
+
+            JSONObject resp = JSON.getObject(response);
+            if (resp.has("error")) {
+                deliverError(callback, new ApiError(providerError(
+                        response, requestSnapshot.getApiKey())));
+                return;
+            }
+            JSONArray listedModels = resp.getNullableArray("models");
+            if (listedModels != null) {
+                for (int i = 0; i < listedModels.size(); i++) {
+                    JSONObject model = listedModels.getObject(i);
+                    if (GeminiNativeProtocol.isChatModel(model)) {
+                        ModelInfo info = GeminiNativeProtocol.toModelInfo(model);
+                        if (info.getId().length() > 0 && seen.add(info.getId())) {
+                            models.add(info);
+                        }
+                    }
+                }
+            }
+            pageToken = resp.getNullableString("nextPageToken");
+            pageCount++;
+        } while (pageToken != null && pageToken.length() > 0 && pageCount < 10);
+
+        deliverSuccess(callback, models);
     }
 
     static boolean isChatCompletionModel(JSONObject model, String baseUrl) {

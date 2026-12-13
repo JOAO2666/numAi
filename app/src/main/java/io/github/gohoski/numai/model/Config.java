@@ -12,14 +12,25 @@ public class Config {
     private boolean webFetchEnabled;
     private boolean disableToolsWithImage;
     private String searchEngine;
+    private String responseStyle;
+    private int watchMode;
+    private boolean autoCollapseThinking;
 
-    public Config() {}
+    public Config() {
+        this.responseStyle = "normal";
+        this.watchMode = 0;
+        this.autoCollapseThinking = true;
+    }
 
     public Config(String baseUrl, String apiKey, String chatModel, String thinkingModel, boolean shrinkThink, String systemPrompt, int updateDelay) {
-        this(baseUrl, apiKey, chatModel, thinkingModel, shrinkThink, systemPrompt, updateDelay, false, "bing", true, true);
+        this(baseUrl, apiKey, chatModel, thinkingModel, shrinkThink, systemPrompt, updateDelay, false, "bing", true, true, "normal", 0, true);
     }
 
     public Config(String baseUrl, String apiKey, String chatModel, String thinkingModel, boolean shrinkThink, String systemPrompt, int updateDelay, boolean webSearchEnabled, String searchEngine, boolean webFetchEnabled, boolean disableToolsWithImage) {
+        this(baseUrl, apiKey, chatModel, thinkingModel, shrinkThink, systemPrompt, updateDelay, webSearchEnabled, searchEngine, webFetchEnabled, disableToolsWithImage, "normal", 0, true);
+    }
+
+    public Config(String baseUrl, String apiKey, String chatModel, String thinkingModel, boolean shrinkThink, String systemPrompt, int updateDelay, boolean webSearchEnabled, String searchEngine, boolean webFetchEnabled, boolean disableToolsWithImage, String responseStyle, int watchMode, boolean autoCollapseThinking) {
         this.baseUrl = baseUrl;
         this.apiKey = apiKey == null ? "" : apiKey.trim();
         this.chatModel = chatModel;
@@ -31,6 +42,9 @@ public class Config {
         this.searchEngine = searchEngine;
         this.webFetchEnabled = webFetchEnabled;
         this.disableToolsWithImage = disableToolsWithImage;
+        this.responseStyle = (responseStyle == null || responseStyle.trim().length() == 0) ? "normal" : responseStyle.trim();
+        this.watchMode = watchMode;
+        this.autoCollapseThinking = autoCollapseThinking;
     }
 
     public String getBaseUrl() { return baseUrl; }
@@ -65,6 +79,17 @@ public class Config {
 
     public String getSearchEngine() { return searchEngine; }
     public void setSearchEngine(String searchEngine) { this.searchEngine = searchEngine; }
+
+    public String getResponseStyle() { return responseStyle == null ? "normal" : responseStyle; }
+    public void setResponseStyle(String responseStyle) {
+        this.responseStyle = (responseStyle == null || responseStyle.trim().length() == 0) ? "normal" : responseStyle.trim();
+    }
+
+    public int getWatchMode() { return watchMode; }
+    public void setWatchMode(int watchMode) { this.watchMode = watchMode; }
+
+    public boolean isAutoCollapseThinking() { return autoCollapseThinking; }
+    public void setAutoCollapseThinking(boolean autoCollapseThinking) { this.autoCollapseThinking = autoCollapseThinking; }
 
     public boolean isValid() {
         return baseUrl != null && baseUrl.trim().length() != 0 &&

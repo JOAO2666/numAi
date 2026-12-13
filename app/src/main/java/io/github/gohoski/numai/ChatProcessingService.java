@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.os.IBinder;
 
 import java.io.BufferedReader;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -23,7 +24,9 @@ import io.github.gohoski.numai.api.ApiCallback;
 import io.github.gohoski.numai.api.ApiError;
 import io.github.gohoski.numai.api.ApiResult;
 import io.github.gohoski.numai.api.ApiService;
+import io.github.gohoski.numai.api.GeminiNativeProtocol;
 import io.github.gohoski.numai.data.ChatManager;
+import io.github.gohoski.numai.data.StatsManager;
 import io.github.gohoski.numai.model.Chat;
 import io.github.gohoski.numai.model.Message;
 import io.github.gohoski.numai.model.ProviderSnapshot;
@@ -33,11 +36,11 @@ import io.github.gohoski.numai.mcp.McpClient;
 import io.github.gohoski.numai.mcp.McpConfigManager;
 import io.github.gohoski.numai.mcp.McpSettings;
 import io.github.gohoski.numai.mcp.McpTool;
-import io.github.gohoski.numai.util.OpenAiDelta;
 import io.github.gohoski.numai.search.SearchEngine;
 import io.github.gohoski.numai.search.SearchManager;
 import io.github.gohoski.numai.search.SearchResult;
 import io.github.gohoski.numai.search.WebFetcher;
+import io.github.gohoski.numai.util.Base64;
 import io.github.gohoski.numai.util.GenerationRegistry;
 
 /**
@@ -63,6 +66,7 @@ public class ChatProcessingService extends Service {
     private static final String EXTRA_SEARCH_ENGINE = "search_engine";
     private static final String EXTRA_WEB_FETCH = "web_fetch";
     private static final String EXTRA_DISABLE_TOOLS_IMAGE = "disable_tools_image";
+    private static final String EXTRA_RESPONSE_STYLE = "response_style";
     private static final String EXTRA_MCP_ENABLED = "mcp_enabled";
     private static final String EXTRA_MCP_AUTO_EXECUTE = "mcp_auto_execute";
     private static final String EXTRA_MCP_ENDPOINT = "mcp_endpoint";
@@ -94,6 +98,7 @@ public class ChatProcessingService extends Service {
         intent.putExtra(EXTRA_SEARCH_ENGINE, snapshot.getSearchEngine());
         intent.putExtra(EXTRA_WEB_FETCH, snapshot.isWebFetchEnabled());
         intent.putExtra(EXTRA_DISABLE_TOOLS_IMAGE, snapshot.isDisableToolsWithImage());
+        intent.putExtra(EXTRA_RESPONSE_STYLE, snapshot.getResponseStyle());
         McpSettings mcp = McpConfigManager.getInstance(context).createSnapshot();
         intent.putExtra(EXTRA_MCP_ENABLED, mcp.isEnabled());
         intent.putExtra(EXTRA_MCP_AUTO_EXECUTE, mcp.isAutoExecute());
@@ -195,16 +200,21 @@ public class ChatProcessingService extends Service {
             return;
         }
 
-        ArrayList<Message> requestMessages = new ArrayList<Message>(chat.getMessages());
-        final Message assistant = new Message(Role.ASSISTANT, "",
-                thinking ? intent.getStringExtra(EXTRA_THINKING_MODEL) :
-                        intent.getStringExtra(EXTRA_CHAT_MODEL));
+        final ArrayList<Message> requestMessages = new ArrayList<Message>(chat.getMessages());
+        final ProviderSnapshot snapshot = generationContext.providerSnapshot;
+        String chosenModel = thinking ? snapshot.getThinkingModel() : snapshot.getChatModel();
+        if ((chosenModel == null || chosenModel.trim().length() == 0) && thinking) {
+            chosenModel = snapshot.getChatModel();
+        }
+        final String modelName = chosenModel == null ? "" : chosenModel;
+
+        final Message assistant = new Message(Role.ASSISTANT, "", modelName);
         assistant.setChatId(chat.getId());
         assistant.setGenerationId(generation.getGenerationId());
         chat.getMessages().add(assistant);
         chatManager.onMessageAdded(this, chat);
 
-        final ProviderSnapshot snapshot = generationContext.providerSnapshot;
+        final long requestStartMs = System.currentTimeMillis();
         ApiService api = new ApiService(this);
         api.chatCompletion(requestMessages,
                 thinking, snapshot,
@@ -221,21 +231,29 @@ public class ChatProcessingService extends Service {
                             public void run() {
                                 consume(intent, generation, chat, assistant,
                                         result.getResult(), thinking, generationContext,
-                                        toolRound);
+                                        toolRound, requestStartMs, requestMessages,
+                                        result.getModel());
                             }
                         });
                     }
 
                     public void onError(ApiError error) {
                         if (!generation.isCancelled()) {
+                            long lat = System.currentTimeMillis() - requestStartMs;
                             assistant.setContent(error.getMessage());
                             assistant.setAsError();
-                            Chat chat = chatManager.getChatById(generation.getChatId());
-                            if (chat != null) {
-                                markUserMessageError(chat, generation.getMessageId());
+                            assistant.setLatencyMs(lat);
+                            Chat currentChat = chatManager.getChatById(generation.getChatId());
+                            if (currentChat != null) {
+                                markUserMessageError(currentChat, generation.getMessageId());
                                 chatManager.onMessageAdded(
-                                        ChatProcessingService.this, chat);
+                                        ChatProcessingService.this, currentChat);
                             }
+                            StatsManager.getInstance(ChatProcessingService.this).recordRequest(
+                                    snapshot.getProviderId(), modelName, lat, 0L,
+                                    0, 0, 0, false,
+                                    toolRound == 0 ? countLastUserImages(chat) : 0,
+                                    0, false);
                         }
                         finish(generation);
                     }
@@ -244,7 +262,8 @@ public class ChatProcessingService extends Service {
 
     private void consume(Intent intent, GenerationRegistry.Generation generation,
             Chat chat, Message assistant, InputStream stream, boolean thinkingEnabled,
-            GenerationContext generationContext, int toolRound) {
+            GenerationContext generationContext, int toolRound, long requestStartMs,
+            List<Message> requestMessages, String modelName) {
         StringBuilder content = new StringBuilder();
         StringBuilder thinking = new StringBuilder();
         boolean hasThinking = false;
@@ -252,6 +271,13 @@ public class ChatProcessingService extends Service {
         BufferedReader reader = null;
         boolean handedOffToNextRequest = false;
         long lastPersistAt = 0L;
+        long firstTokenMs = 0L;
+        long thinkStartMs = 0L;
+        long thinkEndMs = 0L;
+        int lastPromptTokens = -1;
+        int lastCompletionTokens = -1;
+        int lastThoughtTokens = -1;
+
         try {
             reader = new BufferedReader(new InputStreamReader(stream, "UTF-8"), 8192);
             String line;
@@ -260,21 +286,35 @@ public class ChatProcessingService extends Service {
                 String data = line.substring(5).trim();
                 if ("[DONE]".equals(data)) break;
                 try {
-                    JSONObject root = JSON.getObject(data);
-                    JSONArray choices = root.getNullableArray("choices");
-                    if (choices == null || choices.size() == 0) continue;
-                    JSONObject choice = choices.getObject(0);
-                    JSONObject delta = choice.getNullableObject("delta");
-                    if (delta == null) continue;
-                    appendToolCalls(delta, streamToolCalls);
-                    String reasoning = OpenAiDelta.text(delta, "reasoning");
-                    if (reasoning == null) reasoning = OpenAiDelta.text(delta, "reasoning_content");
-                    if (reasoning != null && reasoning.length() > 0) {
-                        hasThinking = true;
-                        thinking.append(reasoning);
+                    GeminiNativeProtocol.StreamChunk chunk = GeminiNativeProtocol.parseSseChunk(data);
+                    if (chunk == null) continue;
+
+                    if (!chunk.toolCalls.isEmpty()) {
+                        appendParsedToolCalls(chunk.toolCalls, streamToolCalls);
                     }
-                    String text = OpenAiDelta.text(delta, "content");
-                    if (text != null) content.append(text);
+                    if (chunk.reasoning != null && chunk.reasoning.length() > 0) {
+                        hasThinking = true;
+                        if (thinkStartMs == 0L) thinkStartMs = System.currentTimeMillis();
+                        if (firstTokenMs == 0L) firstTokenMs = thinkStartMs;
+                        thinking.append(chunk.reasoning);
+                    }
+                    if (chunk.content != null && chunk.content.length() > 0) {
+                        if (thinkStartMs > 0L && thinkEndMs == 0L) {
+                            thinkEndMs = System.currentTimeMillis();
+                        }
+                        if (firstTokenMs == 0L) firstTokenMs = System.currentTimeMillis();
+                        content.append(chunk.content);
+                    }
+                    if (chunk.inlineImageData != null && chunk.inlineImageData.length() > 0) {
+                        String savedFile = saveInlineImage(chunk.inlineImageData, chunk.inlineImageMimeType);
+                        if (savedFile != null) {
+                            assistant.setOutputImage(savedFile);
+                        }
+                    }
+                    if (chunk.promptTokens >= 0) lastPromptTokens = chunk.promptTokens;
+                    if (chunk.completionTokens >= 0) lastCompletionTokens = chunk.completionTokens;
+                    if (chunk.thoughtTokens >= 0) lastThoughtTokens = chunk.thoughtTokens;
+
                     String display = hasThinking ? "<think>" + thinking +
                             "</think>" + content : content.toString();
                     assistant.setContent(display);
@@ -287,10 +327,47 @@ public class ChatProcessingService extends Service {
                 } catch (Exception ignored) {}
             }
             if (!generation.isCancelled() && streamToolCalls.isEmpty() &&
-                    content.length() == 0 && thinking.length() == 0) {
+                    content.length() == 0 && thinking.length() == 0 &&
+                    assistant.getOutputImage() == null) {
                 assistant.setContent(getString(R.string.error));
                 assistant.setAsError();
             }
+
+            long finishedAt = System.currentTimeMillis();
+            long latencyMs = Math.max(1L, finishedAt - requestStartMs);
+            long ttftMs = firstTokenMs > 0L ? Math.max(1L, firstTokenMs - requestStartMs) : 0L;
+            long thinkDurMs = 0L;
+            if (thinkStartMs > 0L) {
+                long end = thinkEndMs > thinkStartMs ? thinkEndMs : finishedAt;
+                thinkDurMs = Math.max(1L, end - thinkStartMs);
+            }
+            boolean exactUsage = (lastPromptTokens >= 0 || lastCompletionTokens >= 0);
+            int promptTok = lastPromptTokens >= 0 ? lastPromptTokens :
+                    estimateRequestPromptTokens(requestMessages, generationContext.providerSnapshot);
+            int outTok = lastCompletionTokens >= 0 ? lastCompletionTokens :
+                    StatsManager.estimateTokens(content.toString());
+            int thinkTok = lastThoughtTokens >= 0 ? lastThoughtTokens :
+                    StatsManager.estimateTokens(thinking.toString());
+
+            assistant.setLatencyMs(latencyMs);
+            assistant.setThinkingDurationMs(thinkDurMs);
+            assistant.setPromptTokens(promptTok);
+            assistant.setCompletionTokens(outTok);
+            assistant.setThoughtTokens(thinkTok);
+
+            StatsManager.getInstance(this).recordRequest(
+                    generationContext.providerSnapshot.getProviderId(),
+                    modelName,
+                    latencyMs,
+                    ttftMs,
+                    promptTok,
+                    outTok,
+                    thinkTok,
+                    exactUsage,
+                    toolRound == 0 ? countLastUserImages(chat) : 0,
+                    streamToolCalls.size(),
+                    !assistant.isError());
+
             Chat currentChat = chatManager.getChatById(generation.getChatId());
             if (currentChat != null) {
                 if (assistant.isError()) {
@@ -305,9 +382,14 @@ public class ChatProcessingService extends Service {
             }
         } catch (Exception error) {
             if (!generation.isCancelled()) {
+                long latencyMs = Math.max(1L, System.currentTimeMillis() - requestStartMs);
                 assistant.setContent(error.getMessage() == null ?
                         getString(R.string.error) : error.getMessage());
                 assistant.setAsError();
+                assistant.setLatencyMs(latencyMs);
+                StatsManager.getInstance(this).recordRequest(
+                        generationContext.providerSnapshot.getProviderId(),
+                        modelName, latencyMs, 0L, 0, 0, 0, false, 0, 0, false);
                 Chat currentChat = chatManager.getChatById(generation.getChatId());
                 if (currentChat != null) {
                     markUserMessageError(currentChat, generation.getMessageId());
@@ -322,27 +404,82 @@ public class ChatProcessingService extends Service {
         }
     }
 
-    private void appendToolCalls(JSONObject delta, List<StreamToolCall> calls) {
-        try {
-            JSONArray array = delta.getNullableArray("tool_calls");
-            if (array == null) return;
-            for (int i = 0; i < array.size(); i++) {
-                JSONObject item = array.getObject(i);
-                if (item == null) continue;
-                int index = item.getInt("index", 0);
+    private void appendParsedToolCalls(List<GeminiNativeProtocol.ParsedToolCall> parsed,
+            List<StreamToolCall> calls) {
+        for (int i = 0; i < parsed.size(); i++) {
+            GeminiNativeProtocol.ParsedToolCall item = parsed.get(i);
+            if (item == null) continue;
+            if (item.completeArgs) {
+                StreamToolCall call = new StreamToolCall();
+                call.id = (item.id != null && item.id.length() > 0) ?
+                        item.id : "call_" + calls.size();
+                call.name = item.name;
+                if (item.arguments != null) call.arguments.append(item.arguments);
+                call.thoughtSignature = item.thoughtSignature;
+                calls.add(call);
+            } else {
+                int index = item.index < 0 ? 0 : item.index;
                 while (calls.size() <= index) calls.add(new StreamToolCall());
                 StreamToolCall call = calls.get(index);
-                String id = item.getNullableString("id");
-                if (id != null) call.id = id;
-                JSONObject function = item.getNullableObject("function");
-                if (function != null) {
-                    String name = function.getNullableString("name");
-                    if (name != null) call.name = name;
-                    String arguments = function.getNullableString("arguments");
-                    if (arguments != null) call.arguments.append(arguments);
+                if (item.id != null && item.id.length() > 0) call.id = item.id;
+                if (item.name != null && item.name.length() > 0) call.name = item.name;
+                if (item.arguments != null && item.arguments.length() > 0) {
+                    call.arguments.append(item.arguments);
+                }
+                if (item.thoughtSignature != null && item.thoughtSignature.length() > 0) {
+                    call.thoughtSignature = item.thoughtSignature;
                 }
             }
-        } catch (Exception ignored) {}
+        }
+    }
+
+    private String saveInlineImage(String base64Data, String mimeType) {
+        boolean isPng = mimeType != null && mimeType.toLowerCase().indexOf("png") >= 0;
+        String fileName = "gemini_chat_" + System.currentTimeMillis() + (isPng ? ".png" : ".jpg");
+        FileOutputStream fos = null;
+        try {
+            byte[] bytes = Base64.decode(base64Data);
+            if (bytes == null || bytes.length == 0) return null;
+            fos = openFileOutput(fileName, Context.MODE_PRIVATE);
+            fos.write(bytes);
+            fos.flush();
+            return fileName;
+        } catch (Exception e) {
+            deleteFile(fileName);
+            return null;
+        } finally {
+            if (fos != null) {
+                try { fos.close(); } catch (IOException ignored) {}
+            }
+        }
+    }
+
+    private static int estimateRequestPromptTokens(List<Message> messages, ProviderSnapshot snapshot) {
+        int total = StatsManager.estimateTokens(snapshot.getSystemPrompt());
+        if (messages != null) {
+            for (int i = 0; i < messages.size(); i++) {
+                Message m = messages.get(i);
+                if (m != null) {
+                    total += StatsManager.estimateTokens(m.getContent());
+                    if (m.getInputImages() != null) {
+                        total += m.getInputImages().size() * 258;
+                    }
+                }
+            }
+        }
+        return total;
+    }
+
+    private static int countLastUserImages(Chat chat) {
+        if (chat == null || chat.getMessages() == null) return 0;
+        List<Message> list = chat.getMessages();
+        for (int i = list.size() - 1; i >= 0; i--) {
+            Message m = list.get(i);
+            if (m != null && m.isSent()) {
+                return m.getInputImages() == null ? 0 : m.getInputImages().size();
+            }
+        }
+        return 0;
     }
 
     private boolean executeToolCalls(Intent intent,
@@ -358,6 +495,9 @@ public class ChatProcessingService extends Service {
             JSONObject callJson = new JSONObject();
             callJson.put("id", call.id);
             callJson.put("type", "function");
+            if (call.thoughtSignature != null && call.thoughtSignature.length() > 0) {
+                callJson.put("thought_signature", call.thoughtSignature);
+            }
             JSONObject functionJson = new JSONObject();
             functionJson.put("name", call.name == null ? "" : call.name);
             functionJson.put("arguments", call.arguments.toString());
@@ -516,6 +656,7 @@ public class ChatProcessingService extends Service {
     private static class StreamToolCall {
         private String id;
         private String name;
+        private String thoughtSignature;
         private final StringBuilder arguments = new StringBuilder();
     }
 
@@ -548,7 +689,8 @@ public class ChatProcessingService extends Service {
                 intent.getBooleanExtra(EXTRA_WEB_SEARCH, true),
                 intent.getStringExtra(EXTRA_SEARCH_ENGINE),
                 intent.getBooleanExtra(EXTRA_WEB_FETCH, true),
-                intent.getBooleanExtra(EXTRA_DISABLE_TOOLS_IMAGE, true));
+                intent.getBooleanExtra(EXTRA_DISABLE_TOOLS_IMAGE, true),
+                intent.getStringExtra(EXTRA_RESPONSE_STYLE));
     }
 
     private void startForegroundCompat() {

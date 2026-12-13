@@ -35,6 +35,9 @@ public class ConfigManager {
     private static final String KEY_SEARCH_ENGINE = "searchEngine";
     private static final String KEY_GEMINI_IMAGE_API_KEY = "geminiImageApiKey";
     private static final String KEY_GEMINI_IMAGE_MODEL = "geminiImageModel";
+    private static final String KEY_RESPONSE_STYLE = "responseStyle";
+    private static final String KEY_WATCH_MODE = "watchMode";
+    private static final String KEY_AUTO_COLLAPSE_THINKING = "autoCollapseThinking";
 
     private static ConfigManager instance;
     private final SharedPreferences preferences;
@@ -85,14 +88,27 @@ public class ConfigManager {
             if (!known.equals(providerId)) fallbackUrl = known;
         }
         String storedUrl = preferences.getString(providerKey(providerId, "baseUrl"), fallbackUrl);
-        ProviderSettings settings = new ProviderSettings(providerId,
-                ApiManager.normalizeUrl(storedUrl));
+        String normalizedUrl = ApiManager.normalizeUrl(storedUrl);
+        if ("google_ai_studio".equals(providerId)) {
+            normalizedUrl = ApiManager.GOOGLE_AI_STUDIO_URL;
+        }
+        ProviderSettings settings = new ProviderSettings(providerId, normalizedUrl);
         settings.setApiKey(preferences.getString(providerKey(providerId, "apiKey"),
                 migrateLegacy ? preferences.getString(KEY_API_KEY, "") : ""));
-        settings.setChatModel(preferences.getString(providerKey(providerId, "chatModel"),
-                migrateLegacy ? preferences.getString(KEY_CHAT_MODEL, "") : ""));
-        settings.setThinkingModel(preferences.getString(providerKey(providerId, "thinkingModel"),
-                migrateLegacy ? preferences.getString(KEY_THINKING_MODEL, "") : ""));
+        String storedChatModel = preferences.getString(providerKey(providerId, "chatModel"),
+                migrateLegacy ? preferences.getString(KEY_CHAT_MODEL, "") : "");
+        String storedThinkModel = preferences.getString(providerKey(providerId, "thinkingModel"),
+                migrateLegacy ? preferences.getString(KEY_THINKING_MODEL, "") : "");
+        if ("google_ai_studio".equals(providerId)) {
+            if (storedChatModel.startsWith("models/")) {
+                storedChatModel = storedChatModel.substring("models/".length());
+            }
+            if (storedThinkModel.startsWith("models/")) {
+                storedThinkModel = storedThinkModel.substring("models/".length());
+            }
+        }
+        settings.setChatModel(storedChatModel);
+        settings.setThinkingModel(storedThinkModel);
         settings.setCacheTimestamp(preferences.getLong(providerKey(providerId, "cacheTimestamp"), 0L));
         settings.setCachedModels(loadModels(preferences.getString(
                 providerKey(providerId, "cachedModels"), "")));
@@ -111,7 +127,10 @@ public class ConfigManager {
                 preferences.getString(KEY_SEARCH_ENGINE, "bing"),
                 preferences.getBoolean(KEY_WEB_FETCH_ENABLED,
                         Integer.parseInt(android.os.Build.VERSION.SDK) >= 4),
-                preferences.getBoolean(KEY_DISABLE_TOOLS_WITH_IMAGE, true));
+                preferences.getBoolean(KEY_DISABLE_TOOLS_WITH_IMAGE, true),
+                preferences.getString(KEY_RESPONSE_STYLE, "normal"),
+                preferences.getInt(KEY_WATCH_MODE, 0),
+                preferences.getBoolean(KEY_AUTO_COLLAPSE_THINKING, true));
     }
 
     private void saveProvider(ProviderSettings provider) {
@@ -134,7 +153,7 @@ public class ConfigManager {
     }
 
     private void saveConfig() {
-        activeProvider.setBaseUrl(config.getBaseUrl());
+        activeProvider.setBaseUrl(ApiManager.normalizeUrl(config.getBaseUrl()));
         activeProvider.setApiKey(config.getApiKey());
         activeProvider.setChatModel(config.getChatModel());
         activeProvider.setThinkingModel(config.getThinkingModel());
@@ -143,7 +162,7 @@ public class ConfigManager {
         editor.putString(KEY_ACTIVE_PROVIDER_ID, activeProviderId);
 
         // Keep legacy keys readable for older installed builds; no request reads them.
-        editor.putString(KEY_BASE_URL, config.getBaseUrl());
+        editor.putString(KEY_BASE_URL, activeProvider.getBaseUrl());
         editor.putString(KEY_API_KEY, config.getApiKey());
         editor.putString(KEY_CHAT_MODEL, config.getChatModel());
         editor.putString(KEY_THINKING_MODEL, config.getThinkingModel());
@@ -154,6 +173,9 @@ public class ConfigManager {
         editor.putBoolean(KEY_WEB_FETCH_ENABLED, config.isWebFetchEnabled());
         editor.putBoolean(KEY_DISABLE_TOOLS_WITH_IMAGE, config.isDisableToolsWithImage());
         editor.putString(KEY_SEARCH_ENGINE, config.getSearchEngine());
+        editor.putString(KEY_RESPONSE_STYLE, config.getResponseStyle());
+        editor.putInt(KEY_WATCH_MODE, config.getWatchMode());
+        editor.putBoolean(KEY_AUTO_COLLAPSE_THINKING, config.isAutoCollapseThinking());
         editor.commit();
     }
 
@@ -167,25 +189,27 @@ public class ConfigManager {
     }
 
     public synchronized void selectProvider(String providerId, String baseUrl) {
-        if (providerId == null) providerId = ApiManager.getIdByUrl(baseUrl);
+        String normalizedBase = ApiManager.normalizeUrl(baseUrl);
+        if (providerId == null) providerId = ApiManager.getIdByUrl(normalizedBase);
         if (providerId.equals(activeProviderId)) {
-            if (baseUrl != null && baseUrl.length() > 0) {
-                activeProvider.setBaseUrl(baseUrl);
-                config.setBaseUrl(baseUrl);
+            if (normalizedBase != null && normalizedBase.length() > 0) {
+                activeProvider.setBaseUrl(normalizedBase);
+                config.setBaseUrl(normalizedBase);
                 saveConfig();
             }
             return;
         }
         saveConfig();
         activeProviderId = providerId;
-        activeProvider = loadProvider(providerId, baseUrl);
-        if (baseUrl != null && baseUrl.length() > 0) activeProvider.setBaseUrl(baseUrl);
+        activeProvider = loadProvider(providerId, normalizedBase);
+        if (normalizedBase != null && normalizedBase.length() > 0) activeProvider.setBaseUrl(normalizedBase);
         config = loadConfig(activeProvider);
         preferences.edit().putString(KEY_ACTIVE_PROVIDER_ID, activeProviderId).commit();
     }
 
     public synchronized void selectProviderByUrl(String baseUrl) {
-        selectProvider(ApiManager.getIdByUrl(baseUrl), baseUrl);
+        String normalized = ApiManager.normalizeUrl(baseUrl);
+        selectProvider(ApiManager.getIdByUrl(normalized), normalized);
     }
 
     public synchronized void setConfig(Config newConfig) {
@@ -217,6 +241,33 @@ public class ConfigManager {
         saveConfig();
     }
 
+    public synchronized String getResponseStyle() {
+        return config.getResponseStyle();
+    }
+
+    public synchronized void updateResponseStyle(String style) {
+        config.setResponseStyle(style);
+        saveConfig();
+    }
+
+    public synchronized int getWatchMode() {
+        return config.getWatchMode();
+    }
+
+    public synchronized void updateWatchMode(int watchMode) {
+        config.setWatchMode(watchMode);
+        saveConfig();
+    }
+
+    public synchronized boolean isAutoCollapseThinking() {
+        return config.isAutoCollapseThinking();
+    }
+
+    public synchronized void updateAutoCollapseThinking(boolean autoCollapse) {
+        config.setAutoCollapseThinking(autoCollapse);
+        saveConfig();
+    }
+
     public synchronized boolean isConfigValid() { return config.isValid(); }
 
     public synchronized void replaceModelCache(String providerId, List<ModelInfo> models) {
@@ -236,11 +287,12 @@ public class ConfigManager {
     }
 
     public synchronized ProviderSnapshot createSnapshot() {
-        return new ProviderSnapshot(activeProviderId, config.getBaseUrl(), config.getApiKey(),
+        return new ProviderSnapshot(activeProviderId, ApiManager.normalizeUrl(config.getBaseUrl()), config.getApiKey(),
                 config.getChatModel(), config.getThinkingModel(), config.getShrinkThink(),
                 config.getSystemPrompt(), config.getUpdateDelay(),
                 config.isWebSearchEnabled(), config.getSearchEngine(),
-                config.isWebFetchEnabled(), config.isDisableToolsWithImage());
+                config.isWebFetchEnabled(), config.isDisableToolsWithImage(),
+                config.getResponseStyle());
     }
 
     private String encodeModels(List<ModelInfo> models) {

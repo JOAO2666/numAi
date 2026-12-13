@@ -22,6 +22,11 @@ public class Message {
     private JSONArray toolCalls;
     private String toolCallId;
     private int searchResultCount = -1;
+    private long latencyMs = 0L;
+    private long thinkingDurationMs = 0L;
+    private int promptTokens = 0;
+    private int completionTokens = 0;
+    private int thoughtTokens = 0;
 
     // Unified cache fields
     private transient String cachedRawContent = null;
@@ -109,6 +114,21 @@ public class Message {
     public void setSearchResultCount(int searchResultCount) {
         this.searchResultCount = searchResultCount;
     }
+
+    public long getLatencyMs() { return latencyMs; }
+    public void setLatencyMs(long latencyMs) { this.latencyMs = latencyMs < 0L ? 0L : latencyMs; }
+
+    public long getThinkingDurationMs() { return thinkingDurationMs; }
+    public void setThinkingDurationMs(long thinkingDurationMs) { this.thinkingDurationMs = thinkingDurationMs < 0L ? 0L : thinkingDurationMs; }
+
+    public int getPromptTokens() { return promptTokens; }
+    public void setPromptTokens(int promptTokens) { this.promptTokens = Math.max(0, promptTokens); }
+
+    public int getCompletionTokens() { return completionTokens; }
+    public void setCompletionTokens(int completionTokens) { this.completionTokens = Math.max(0, completionTokens); }
+
+    public int getThoughtTokens() { return thoughtTokens; }
+    public void setThoughtTokens(int thoughtTokens) { this.thoughtTokens = Math.max(0, thoughtTokens); }
 
     public void updateContent(String additionalContent) {
         if (additionalContent != null && additionalContent.length() > 0) {
@@ -262,6 +282,11 @@ public class Message {
         if (toolCalls != null) json.put("toolCalls", toolCalls);
         if (toolCallId != null) json.put("toolCallId", toolCallId);
         if (searchResultCount >= 0) json.put("searchResultCount", searchResultCount);
+        if (latencyMs > 0L) json.put("latencyMs", latencyMs);
+        if (thinkingDurationMs > 0L) json.put("thinkingDurationMs", thinkingDurationMs);
+        if (promptTokens > 0) json.put("promptTokens", promptTokens);
+        if (completionTokens > 0) json.put("completionTokens", completionTokens);
+        if (thoughtTokens > 0) json.put("thoughtTokens", thoughtTokens);
         json.put("isError", isError);
         return json;
     }
@@ -314,6 +339,11 @@ public class Message {
         if (json.has("searchResultCount")) {
             message.setSearchResultCount(json.getInt("searchResultCount", -1));
         }
+        message.setLatencyMs(json.getLong("latencyMs", 0L));
+        message.setThinkingDurationMs(json.getLong("thinkingDurationMs", 0L));
+        message.setPromptTokens(json.getInt("promptTokens", 0));
+        message.setCompletionTokens(json.getInt("completionTokens", 0));
+        message.setThoughtTokens(json.getInt("thoughtTokens", 0));
         if (json.getBoolean("isError", false)) {
             message.setAsError();
         }

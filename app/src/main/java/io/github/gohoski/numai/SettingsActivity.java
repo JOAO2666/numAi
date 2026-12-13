@@ -6,7 +6,11 @@ import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.text.ClipboardManager;
+import android.util.Log;
 import android.view.MotionEvent;
 import android.view.View;
 import android.widget.AdapterView;
@@ -29,9 +33,11 @@ import io.github.gohoski.numai.api.ApiError;
 import io.github.gohoski.numai.api.ApiManager;
 import io.github.gohoski.numai.api.ApiService;
 import io.github.gohoski.numai.api.GeminiImageService;
+import io.github.gohoski.numai.data.BackupManager;
 import io.github.gohoski.numai.data.ConfigManager;
 import io.github.gohoski.numai.model.Config;
 import io.github.gohoski.numai.model.ModelInfo;
+import io.github.gohoski.numai.model.ProviderSnapshot;
 import io.github.gohoski.numai.mcp.McpAuthManager;
 import io.github.gohoski.numai.mcp.McpCatalog;
 import io.github.gohoski.numai.mcp.McpClient;
@@ -39,26 +45,38 @@ import io.github.gohoski.numai.mcp.McpConfigManager;
 import io.github.gohoski.numai.ui.Loading;
 import io.github.gohoski.numai.ui.ModelPickerDialog;
 import io.github.gohoski.numai.ui.SettingsHelper;
+import io.github.gohoski.numai.ui.StatsDialog;
 import io.github.gohoski.numai.util.ModelCatalog;
 import io.github.gohoski.numai.util.ModelLoadCoordinator;
-import io.github.gohoski.numai.util.ModelSelector;
+import io.github.gohoski.numai.util.WatchUiHelper;
 
 public class SettingsActivity extends Activity {
+    private static final int REQUEST_CODE_IMPORT_KEY = 2;
+    private static final int REQUEST_CODE_DRIVE_BACKUP = 4;
+    private static final int REQUEST_CODE_DRIVE_RESTORE = 5;
+
+    private static final String[] STYLE_VALUES = new String[]{
+            "normal", "concise", "technical", "explanatory"
+    };
+
     Context context;
     ConfigManager config;
     ApiService api;
     Spinner apiSpinner, chatSpinner, thinkSpinner, searchEngineSpinner;
+    Spinner watchModeSpinner, responseStyleSpinner;
     EditText keyText;
+    TextView providerHint;
     boolean fetched = false;
     ArrayList<String> fetchedModels = null;
     ArrayList<ModelInfo> fetchedModelInfos = new ArrayList<ModelInfo>();
     String lastChatModel, lastThinkModel;
     String activeProviderId;
     final ModelLoadCoordinator modelLoadCoordinator = new ModelLoadCoordinator();
-    CheckBox shrinkThink, webSearch, webFetch, disableToolsImg;
+    CheckBox shrinkThink, webSearch, webFetch, disableToolsImg, autoCollapseThinking;
     String systemPrompt;
     EditText updateDelay, geminiImageKey, geminiImageModel;
-    Button fetchGeminiImageModels;
+    Button fetchGeminiImageModels, pasteKeyBtn, testConnectionBtn;
+    Button backupDriveExportBtn, backupDriveImportBtn, openStatsBtn;
     McpConfigManager mcpConfig;
     McpAuthManager mcpAuth;
     EditText mcpEndpoint, mcpCredential;
@@ -78,6 +96,12 @@ public class SettingsActivity extends Activity {
         api = new ApiService(this);
         systemPrompt = conf.getSystemPrompt();
 
+        View rootContent = findViewById(R.id.settings_root_content);
+        if (rootContent != null && WatchUiHelper.isWatchMode(this, conf.getWatchMode())) {
+            int pad = WatchUiHelper.dp(this, 6);
+            rootContent.setPadding(pad, pad, pad, pad);
+        }
+
         findViewById(R.id.cancel).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View view) {
@@ -87,16 +111,45 @@ public class SettingsActivity extends Activity {
             }
         });
 
+        providerHint = (TextView) findViewById(R.id.provider_hint);
         apiSpinner = (Spinner) findViewById(R.id.api_spinner);
         SettingsHelper.setupApiSpinner(context, apiSpinner, config, new SettingsHelper.ApiSelectionCallback() {
             @Override
-            public void onApiSelected(String api) {
-                switchProviderUi(ApiManager.getUrlByName(api));
+            public void onApiSelected(String apiName) {
+                switchProviderUi(ApiManager.getUrlByName(apiName));
             }
         });
+        updateProviderHint(conf.getBaseUrl());
 
         keyText = (EditText) findViewById(R.id.apiKey);
         keyText.setText(conf.getApiKey());
+
+        pasteKeyBtn = (Button) findViewById(R.id.paste_key);
+        if (pasteKeyBtn != null) {
+            pasteKeyBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View view) {
+                    ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    CharSequence clip = clipboard == null ? null : clipboard.getText();
+                    if (clip == null || clip.toString().trim().length() == 0) {
+                        Toast.makeText(context, R.string.clipboard_empty, Toast.LENGTH_SHORT).show();
+                    } else {
+                        keyText.setText(clip.toString().trim());
+                        Toast.makeText(context, R.string.key_success, Toast.LENGTH_SHORT).show();
+                    }
+                }
+            });
+        }
+
+        testConnectionBtn = (Button) findViewById(R.id.test_connection);
+        if (testConnectionBtn != null) {
+            testConnectionBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View view) {
+                    testProviderConnection();
+                }
+            });
+        }
 
         chatSpinner = (Spinner) findViewById(R.id.chat_spinner);
         lastChatModel = conf.getChatModel();
@@ -132,6 +185,9 @@ public class SettingsActivity extends Activity {
             fetched = true;
         }
 
+        setupSmartwatchAndClaudeControls(conf);
+        setupDriveAndStatsControls();
+
         shrinkThink = (CheckBox) findViewById(R.id.shrinkThinking);
         shrinkThink.setChecked(conf.getShrinkThink());
 
@@ -148,7 +204,7 @@ public class SettingsActivity extends Activity {
         searchEngineSpinner.setSelection("duckduckgo".equalsIgnoreCase(conf.getSearchEngine()) ? 1 : 0);
 
         updateDelay = (EditText) findViewById(R.id.update_delay);
-        updateDelay.setText(conf.getUpdateDelay()+"");
+        updateDelay.setText(conf.getUpdateDelay() + "");
 
         geminiImageKey = (EditText) findViewById(R.id.gemini_image_api_key);
         geminiImageKey.setText(config.getGeminiImageApiKey());
@@ -202,6 +258,15 @@ public class SettingsActivity extends Activity {
             if (savedInstanceState.containsKey("disable_tools_img") && disableToolsImg != null) {
                 disableToolsImg.setChecked(savedInstanceState.getBoolean("disable_tools_img"));
             }
+            if (savedInstanceState.containsKey("auto_collapse_thinking") && autoCollapseThinking != null) {
+                autoCollapseThinking.setChecked(savedInstanceState.getBoolean("auto_collapse_thinking"));
+            }
+            if (savedInstanceState.containsKey("watch_mode_pos") && watchModeSpinner != null) {
+                watchModeSpinner.setSelection(savedInstanceState.getInt("watch_mode_pos"));
+            }
+            if (savedInstanceState.containsKey("response_style_pos") && responseStyleSpinner != null) {
+                responseStyleSpinner.setSelection(savedInstanceState.getInt("response_style_pos"));
+            }
             if (savedInstanceState.containsKey("search_engine_pos") && searchEngineSpinner != null) {
                 searchEngineSpinner.setSelection(savedInstanceState.getInt("search_engine_pos"));
             }
@@ -234,11 +299,18 @@ public class SettingsActivity extends Activity {
                 if (selectedUpdateDelay < 0) return;
                 saveGeminiImageSettings();
                 if (!saveMcpSettings()) return;
-                final String urlByName = ApiManager.getUrlByName(apiSpinner.getSelectedItem().toString());
+                final String urlByName = ApiManager.normalizeUrl(
+                        ApiManager.getUrlByName(apiSpinner.getSelectedItem().toString()));
                 final String selectedProviderId = ApiManager.getIdByUrl(urlByName);
                 config.selectProvider(selectedProviderId, urlByName);
                 activeProviderId = selectedProviderId;
                 config.updateApiKey(keyText.getText().toString());
+                final int selectedWatchMode = watchModeSpinner != null ?
+                        watchModeSpinner.getSelectedItemPosition() : 0;
+                final String selectedStyle = readSelectedResponseStyle();
+                final boolean selectedAutoCollapse = autoCollapseThinking == null ||
+                        autoCollapseThinking.isChecked();
+
                 if (fetched || config.getConfig().getChatModel().trim().length() > 0) {
                     config.setConfig(new Config(urlByName,
                             keyText.getText().toString(),
@@ -250,7 +322,10 @@ public class SettingsActivity extends Activity {
                             webSearch.isChecked(),
                             searchEngineSpinner.getSelectedItem().toString().toLowerCase(),
                             webFetch.isChecked(),
-                            disableToolsImg.isChecked()));
+                            disableToolsImg.isChecked(),
+                            selectedStyle,
+                            selectedWatchMode,
+                            selectedAutoCollapse));
                     Intent intent = new Intent(context, MainActivity.class);
                     startActivity(intent);
                     finish();
@@ -278,7 +353,10 @@ public class SettingsActivity extends Activity {
                                     webSearch.isChecked(),
                                     searchEngineSpinner.getSelectedItem().toString().toLowerCase(),
                                     webFetch.isChecked(),
-                                    disableToolsImg.isChecked()));
+                                    disableToolsImg.isChecked(),
+                                    selectedStyle,
+                                    selectedWatchMode,
+                                    selectedAutoCollapse));
                             loading.dismiss();
                             Intent intent = new Intent(context, MainActivity.class);
                             startActivity(intent);
@@ -329,10 +407,150 @@ public class SettingsActivity extends Activity {
             public void onClick(View view) {
                 Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
                 intent.setType("text/plain");
-                startActivityForResult(Intent.createChooser(intent, getString(R.string.select_txt)), 2);
+                startActivityForResult(Intent.createChooser(intent, getString(R.string.select_txt)), REQUEST_CODE_IMPORT_KEY);
             }
         });
         handleMcpIntent(getIntent());
+    }
+
+    private void setupSmartwatchAndClaudeControls(Config conf) {
+        watchModeSpinner = (Spinner) findViewById(R.id.watch_mode_spinner);
+        if (watchModeSpinner != null) {
+            String[] watchModes = new String[]{
+                    getString(R.string.watch_mode_auto),
+                    getString(R.string.watch_mode_on),
+                    getString(R.string.watch_mode_off)
+            };
+            ArrayAdapter<String> adapter = new ArrayAdapter<String>(
+                    this, android.R.layout.simple_spinner_item, watchModes);
+            adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+            watchModeSpinner.setAdapter(adapter);
+            int mode = conf.getWatchMode();
+            watchModeSpinner.setSelection((mode >= 0 && mode < watchModes.length) ? mode : 0);
+        }
+
+        responseStyleSpinner = (Spinner) findViewById(R.id.response_style_spinner);
+        if (responseStyleSpinner != null) {
+            String[] styles = new String[]{
+                    getString(R.string.response_style_normal),
+                    getString(R.string.response_style_concise),
+                    getString(R.string.response_style_technical),
+                    getString(R.string.response_style_explanatory)
+            };
+            ArrayAdapter<String> adapter = new ArrayAdapter<String>(
+                    this, android.R.layout.simple_spinner_item, styles);
+            adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+            responseStyleSpinner.setAdapter(adapter);
+            int stylePos = 0;
+            String currentStyle = conf.getResponseStyle();
+            for (int i = 0; i < STYLE_VALUES.length; i++) {
+                if (STYLE_VALUES[i].equalsIgnoreCase(currentStyle)) {
+                    stylePos = i;
+                    break;
+                }
+            }
+            responseStyleSpinner.setSelection(stylePos);
+        }
+
+        autoCollapseThinking = (CheckBox) findViewById(R.id.auto_collapse_thinking);
+        if (autoCollapseThinking != null) {
+            autoCollapseThinking.setChecked(conf.isAutoCollapseThinking());
+        }
+    }
+
+    private String readSelectedResponseStyle() {
+        if (responseStyleSpinner == null) return "normal";
+        int pos = responseStyleSpinner.getSelectedItemPosition();
+        if (pos >= 0 && pos < STYLE_VALUES.length) return STYLE_VALUES[pos];
+        return "normal";
+    }
+
+    private void setupDriveAndStatsControls() {
+        backupDriveExportBtn = (Button) findViewById(R.id.backup_drive_export);
+        if (backupDriveExportBtn != null) {
+            backupDriveExportBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View view) {
+                    String json = BackupManager.buildFullBackupJson(SettingsActivity.this);
+                    if (!BackupManager.launchSaveToDrive(SettingsActivity.this,
+                            "numAi-backup.json", "application/json", REQUEST_CODE_DRIVE_BACKUP)) {
+                        BackupManager.shareTextToDrive(SettingsActivity.this,
+                                getString(R.string.drive_backup), json);
+                    }
+                }
+            });
+        }
+
+        backupDriveImportBtn = (Button) findViewById(R.id.backup_drive_import);
+        if (backupDriveImportBtn != null) {
+            backupDriveImportBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View view) {
+                    BackupManager.launchRestoreFromDrive(SettingsActivity.this,
+                            REQUEST_CODE_DRIVE_RESTORE);
+                }
+            });
+        }
+
+        openStatsBtn = (Button) findViewById(R.id.open_stats);
+        if (openStatsBtn != null) {
+            openStatsBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View view) {
+                    StatsDialog.show(SettingsActivity.this);
+                }
+            });
+        }
+    }
+
+    private void updateProviderHint(String baseUrl) {
+        if (providerHint == null) return;
+        if (ApiManager.isGeminiNativeUrl(baseUrl)) {
+            providerHint.setText(R.string.google_ai_studio_native_hint);
+            providerHint.setVisibility(View.VISIBLE);
+        } else {
+            providerHint.setVisibility(View.GONE);
+        }
+    }
+
+    private void testProviderConnection() {
+        final String key = keyText == null ? "" : keyText.getText().toString().trim();
+        if (key.length() == 0) {
+            Toast.makeText(this, R.string.api_key_required_short, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final String url = ApiManager.normalizeUrl(
+                ApiManager.getUrlByName(apiSpinner.getSelectedItem().toString()));
+        final String providerId = ApiManager.getIdByUrl(url);
+        final ProviderSnapshot snapshot = new ProviderSnapshot(
+                providerId, url, key, lastChatModel, lastThinkModel,
+                shrinkThink != null && shrinkThink.isChecked(),
+                systemPrompt, 250, true, "bing", true, true, readSelectedResponseStyle());
+
+        final Loading loading = new Loading(context);
+        final ModelLoadCoordinator.RequestToken token = modelLoadCoordinator.begin(providerId);
+        api.getModelInfos(snapshot, new ApiCallback<ArrayList<ModelInfo>>() {
+            @Override
+            public void onSuccess(ArrayList<ModelInfo> models) {
+                loading.dismiss();
+                if (!modelLoadCoordinator.accepts(token)) return;
+                config.selectProvider(providerId, url);
+                activeProviderId = providerId;
+                config.updateApiKey(key);
+                config.replaceModelCache(providerId, models);
+                applyModelInfos(models);
+                fetched = true;
+                Toast.makeText(context, getString(R.string.connection_ok, models.size()),
+                        Toast.LENGTH_LONG).show();
+            }
+
+            @Override
+            public void onError(ApiError error) {
+                loading.dismiss();
+                Toast.makeText(context, getString(R.string.connection_failed,
+                        error.getMessage()), Toast.LENGTH_LONG).show();
+            }
+        });
     }
 
     private void setupMcp() {
@@ -583,6 +801,15 @@ public class SettingsActivity extends Activity {
         if (disableToolsImg != null) {
             outState.putBoolean("disable_tools_img", disableToolsImg.isChecked());
         }
+        if (autoCollapseThinking != null) {
+            outState.putBoolean("auto_collapse_thinking", autoCollapseThinking.isChecked());
+        }
+        if (watchModeSpinner != null) {
+            outState.putInt("watch_mode_pos", watchModeSpinner.getSelectedItemPosition());
+        }
+        if (responseStyleSpinner != null) {
+            outState.putInt("response_style_pos", responseStyleSpinner.getSelectedItemPosition());
+        }
         if (searchEngineSpinner != null) {
             outState.putInt("search_engine_pos", searchEngineSpinner.getSelectedItemPosition());
         }
@@ -596,29 +823,86 @@ public class SettingsActivity extends Activity {
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        if (requestCode == 2 && resultCode == RESULT_OK && data != null) {
-            Uri uri = data.getData();
-            if (uri != null) {
-                try {
-                    InputStream is = getContentResolver().openInputStream(uri);
-                    keyText.setText(new Scanner(is, "UTF-8").useDelimiter("\\A").next());
-                    Toast.makeText(this, R.string.key_success, Toast.LENGTH_SHORT).show();
-                } catch (Exception e) {
-                    e.printStackTrace();
-                    Toast.makeText(this, e.getMessage(), Toast.LENGTH_SHORT).show();
-                }
+        if (resultCode != RESULT_OK || data == null) return;
+        final Uri uri = data.getData();
+        if (uri == null) return;
+
+        if (requestCode == REQUEST_CODE_IMPORT_KEY) {
+            try {
+                InputStream is = getContentResolver().openInputStream(uri);
+                keyText.setText(new Scanner(is, "UTF-8").useDelimiter("\\A").next().trim());
+                Toast.makeText(this, R.string.key_success, Toast.LENGTH_SHORT).show();
+            } catch (Exception e) {
+                e.printStackTrace();
+                Toast.makeText(this, e.getMessage(), Toast.LENGTH_SHORT).show();
             }
+        } else if (requestCode == REQUEST_CODE_DRIVE_BACKUP) {
+            new Thread(new Runnable() {
+                public void run() {
+                    try {
+                        String json = BackupManager.buildFullBackupJson(SettingsActivity.this);
+                        BackupManager.writeTextToUri(SettingsActivity.this, uri, json);
+                        runOnUiThread(new Runnable() {
+                            public void run() {
+                                Toast.makeText(SettingsActivity.this, R.string.backup_saved,
+                                        Toast.LENGTH_SHORT).show();
+                            }
+                        });
+                    } catch (final Exception e) {
+                        runOnUiThread(new Runnable() {
+                            public void run() {
+                                Toast.makeText(SettingsActivity.this,
+                                        getString(R.string.backup_failed, e.getMessage()),
+                                        Toast.LENGTH_LONG).show();
+                            }
+                        });
+                    }
+                }
+            }).start();
+        } else if (requestCode == REQUEST_CODE_DRIVE_RESTORE) {
+            new Thread(new Runnable() {
+                public void run() {
+                    try {
+                        String raw = BackupManager.readTextFromUri(SettingsActivity.this, uri);
+                        final int count = BackupManager.restoreFullBackupJson(SettingsActivity.this, raw);
+                        runOnUiThread(new Runnable() {
+                            public void run() {
+                                Toast.makeText(SettingsActivity.this,
+                                        getString(R.string.backup_restored, count),
+                                        Toast.LENGTH_LONG).show();
+                                recreateCompat();
+                            }
+                        });
+                    } catch (final Exception e) {
+                        runOnUiThread(new Runnable() {
+                            public void run() {
+                                Toast.makeText(SettingsActivity.this,
+                                        getString(R.string.backup_restore_failed, e.getMessage()),
+                                        Toast.LENGTH_LONG).show();
+                            }
+                        });
+                    }
+                }
+            }).start();
         }
     }
 
+    private void recreateCompat() {
+        Intent intent = new Intent(this, SettingsActivity.class);
+        startActivity(intent);
+        finish();
+    }
+
     private void switchProviderUi(String baseUrl) {
-        String nextProviderId = ApiManager.getIdByUrl(baseUrl);
+        String normalizedBase = ApiManager.normalizeUrl(baseUrl);
+        updateProviderHint(normalizedBase);
+        String nextProviderId = ApiManager.getIdByUrl(normalizedBase);
         if (nextProviderId.equals(activeProviderId) && keyText == null) return;
         if (nextProviderId.equals(activeProviderId) && chatSpinner != null &&
-                config.getConfig().getBaseUrl().equals(baseUrl)) return;
+                config.getConfig().getBaseUrl().equals(normalizedBase)) return;
 
         modelLoadCoordinator.switchProvider(nextProviderId);
-        config.selectProvider(nextProviderId, baseUrl);
+        config.selectProvider(nextProviderId, normalizedBase);
         activeProviderId = nextProviderId;
         fetched = false;
         fetchedModels = null;
@@ -819,6 +1103,16 @@ public class SettingsActivity extends Activity {
             showModelPicker(spinner);
             return;
         }
+        // Save current typed key & selected provider URL so loadModels tests what's on screen
+        final String selectedUrl = ApiManager.normalizeUrl(
+                ApiManager.getUrlByName(apiSpinner.getSelectedItem().toString()));
+        final String selectedProviderId = ApiManager.getIdByUrl(selectedUrl);
+        config.selectProvider(selectedProviderId, selectedUrl);
+        activeProviderId = selectedProviderId;
+        if (keyText != null) {
+            config.updateApiKey(keyText.getText().toString());
+        }
+
         final ModelLoadCoordinator.RequestToken token =
                 modelLoadCoordinator.begin(activeProviderId);
         final Loading loading = new Loading(context);

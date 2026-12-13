@@ -35,12 +35,20 @@ public class GeminiImageService {
         this.config = ConfigManager.getInstance(context);
     }
 
+    private String resolveApiKey() {
+        String key = config.getGeminiImageApiKey();
+        if (key == null || key.trim().length() == 0) {
+            key = config.getProviderSettings("google_ai_studio").getApiKey();
+        }
+        return key == null ? "" : key.trim();
+    }
+
     public void generate(final String prompt, final List<String> inputImages,
                          final ApiCallback<GeminiImageResult> callback) {
         new Thread(new Runnable() {
             @Override
             public void run() {
-                String key = config.getGeminiImageApiKey();
+                String key = resolveApiKey();
                 if (key == null || key.length() == 0) {
                     deliverError(callback, new ApiError(context.getString(R.string.gemini_image_key_required)));
                     return;
@@ -48,6 +56,7 @@ public class GeminiImageService {
 
                 try {
                     ApiRequest request = new ApiRequest(GEMINI_BASE_URL, "/interactions", "POST");
+                    request.setBearerAuth(false);
                     request.addHeader("x-goog-api-key", key);
                     request.addHeader("Content-Type", "application/json");
                     request.setReadTimeout(90000);
@@ -87,7 +96,7 @@ public class GeminiImageService {
         new Thread(new Runnable() {
             @Override
             public void run() {
-                String key = config.getGeminiImageApiKey();
+                String key = resolveApiKey();
                 if (key == null || key.length() == 0) {
                     deliverError(callback, new ApiError(context.getString(R.string.gemini_image_key_required)));
                     return;
@@ -101,6 +110,7 @@ public class GeminiImageService {
 
                     do {
                         ApiRequest request = new ApiRequest(GEMINI_BASE_URL, "/models", "GET");
+                        request.setBearerAuth(false);
                         request.addHeader("x-goog-api-key", key);
                         request.addParam("pageSize", "1000");
                         if (pageToken != null && pageToken.length() > 0) {

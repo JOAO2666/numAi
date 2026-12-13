@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/JOAO2666/numAi/releases/download/v2.0.4/numAi-2.0-debug.apk"><strong>Baixar o APK do numAi 2.0</strong></a>
+  <a href="https://github.com/JOAO2666/numAi/releases/download/v2.1.0/numAi-2.1.0-debug.apk"><strong>Baixar o APK do numAi 2.1.0</strong></a>
   ·
   <a href="https://github.com/JOAO2666/numAi/releases">Versões publicadas</a>
   ·
@@ -23,9 +23,13 @@
 
 ## O que o aplicativo faz
 
-O numAi leva conversas com inteligências artificiais modernas desde o primeiro Android até versões atuais, mantendo o APK pequeno e a interface responsiva.
+O numAi leva conversas com inteligências artificiais modernas desde o primeiro Android e smartwatches Android 8.1 até celulares atuais, mantendo o APK pequeno e a interface responsiva.
 
-- Conversas compatíveis com o formato OpenAI e respostas em tempo real
+- Integração nativa com o Google AI Studio (`v1beta`) compatível com chaves `AQ.*` e `AIza*` (`x-goog-api-key`), além de provedores compatíveis com OpenAI
+- Envio de fotos em fila estilo Claude (clique em enviar enquanto as fotos ainda estão comprimindo) e bloco de raciocínio recolhível
+- Modo Smartwatch compacto (`Automático` / `Ativo` / `Desativado`), troca rápida de modelo no cabeçalho, prompts rápidos, ditado por voz e leitura em voz (TTS)
+- Painel de estatísticas e diagnóstico (requisições, tokens, latência, RAM, armazenamento e possibilidades ativas)
+- Backup e restauração pelo Google Drive (via seletor SAF do Android) e exportação em Markdown
 - Modelos separados para conversa e raciocínio em cada provedor
 - Várias imagens anexadas em modelos com visão
 - Markdown, tabelas, blocos de código e fórmulas com MathJax
@@ -34,8 +38,8 @@ O numAi leva conversas com inteligências artificiais modernas desde o primeiro 
 - Leitura de páginas da internet em versões compatíveis do Android
 - Geração em segundo plano com possibilidade de cancelamento
 - Chaves, modelos e catálogos armazenados separadamente por provedor
-- Prompt de sistema e endereço de API personalizados
-- Importação de chave de API por arquivo
+- Prompt de sistema, estilos de resposta e endereço de API personalizados
+- Importação de chave de API por arquivo ou área de transferência
 - Nova tentativa automática quando um modelo rejeita ferramentas ou opções de raciocínio
 - Ferramentas MCP remotas com OAuth 2.0/PKCE e endereço configurável
 
@@ -60,19 +64,19 @@ O aplicativo possui configurações prontas para:
 | Fireworks AI | `https://api.fireworks.ai/inference/v1` |
 | DeepInfra | `https://api.deepinfra.com/v1/openai` |
 | Hugging Face | `https://router.huggingface.co/v1` |
-| Google AI Studio | `https://generativelanguage.googleapis.com/v1beta/openai` |
+| Google AI Studio (Nativo) | `https://generativelanguage.googleapis.com/v1beta` |
 | Z.ai | `https://api.z.ai/api/paas/v4` |
 | BigModel (Z.ai China) | `https://open.bigmodel.cn/api/paas/v4` |
 | Kilo Gateway | `https://api.kilo.ai/api/gateway` |
 
-Também é possível informar um endereço personalizado. Para compatibilidade completa, o serviço deve oferecer os caminhos `/models` e `/chat/completions` no formato OpenAI.
+Também é possível informar um endereço personalizado. Para compatibilidade completa com provedores OpenAI, o serviço deve oferecer os caminhos `/models` e `/chat/completions`.
 
 > [!NOTE]
 > O numAi remove dos catálogos os modelos conhecidos que não servem para conversa. Suporte a imagens, ferramentas e raciocínio ainda depende do modelo escolhido.
 
 ## Instalação
 
-1. Baixe o arquivo [`numAi-2.0-debug.apk`](https://github.com/JOAO2666/numAi/releases/download/v2.0.4/numAi-2.0-debug.apk).
+1. Baixe o arquivo [`numAi-2.1.0-debug.apk`](https://github.com/JOAO2666/numAi/releases/download/v2.1.0/numAi-2.1.0-debug.apk).
 2. Transfira o APK para o aparelho Android.
 3. Permita a instalação de fontes desconhecidas quando o Android solicitar.
 4. Instale ou atualize o numAi.

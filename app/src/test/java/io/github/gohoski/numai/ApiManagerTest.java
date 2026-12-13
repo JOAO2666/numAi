@@ -50,4 +50,16 @@ public class ApiManagerTest {
         assertEquals("bigmodel_zh",
                 ApiManager.getIdByUrl("http://open.bigmodel.cn/api/paas/v4"));
     }
+
+    @Test public void googleAiStudioUsesNativeV1BetaEndpoint() {
+        assertEquals("https://generativelanguage.googleapis.com/v1beta",
+                ApiManager.getUrlByName("Google AI Studio"));
+        assertEquals("google_ai_studio",
+                ApiManager.getIdByUrl("https://generativelanguage.googleapis.com/v1beta/openai"));
+        assertEquals("https://generativelanguage.googleapis.com/v1beta",
+                ApiManager.normalizeUrl("https://generativelanguage.googleapis.com/v1beta/openai/"));
+        assertTrue(ApiManager.isGeminiNativeUrl("https://generativelanguage.googleapis.com/v1beta"));
+        assertTrue(!ApiManager.isGeminiNativeUrl("https://generativelanguage.googleapis.com/v1beta/openai"));
+        assertTrue(!ApiManager.isGeminiNativeUrl("https://openrouter.ai/api/v1"));
+    }
 }

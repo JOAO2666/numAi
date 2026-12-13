@@ -25,8 +25,11 @@ import android.view.MenuItem;
 import android.view.View;
 import android.view.View.OnClickListener;
 import android.view.ViewGroup;
+import android.view.animation.AlphaAnimation;
+import android.view.animation.Animation;
 import android.widget.AbsListView;
 import android.widget.AdapterView;
+import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
@@ -61,39 +64,62 @@ import io.github.gohoski.numai.api.ApiResult;
 import io.github.gohoski.numai.api.ApiService;
 import io.github.gohoski.numai.api.GeminiImageResult;
 import io.github.gohoski.numai.api.GeminiImageService;
-import io.github.gohoski.numai.model.ProviderSnapshot;
+import io.github.gohoski.numai.data.BackupManager;
 import io.github.gohoski.numai.data.ChatManager;
 import io.github.gohoski.numai.data.ConfigManager;
 import io.github.gohoski.numai.data.MessageManager;
+import io.github.gohoski.numai.data.StatsManager;
 import io.github.gohoski.numai.model.Chat;
 import io.github.gohoski.numai.model.Message;
+import io.github.gohoski.numai.model.ModelInfo;
+import io.github.gohoski.numai.model.ProviderSnapshot;
 import io.github.gohoski.numai.model.Role;
 import io.github.gohoski.numai.search.SearchEngine;
 import io.github.gohoski.numai.search.SearchManager;
 import io.github.gohoski.numai.search.SearchResult;
 import io.github.gohoski.numai.search.WebFetcher;
+import io.github.gohoski.numai.ui.Loading;
 import io.github.gohoski.numai.ui.MessageAdapter;
+import io.github.gohoski.numai.ui.ModelPickerDialog;
+import io.github.gohoski.numai.ui.StatsDialog;
+import io.github.gohoski.numai.util.AttachmentQueue;
 import io.github.gohoski.numai.util.Base64;
 import io.github.gohoski.numai.util.OpenAiDelta;
 import io.github.gohoski.numai.util.SSLDisabler;
+import io.github.gohoski.numai.util.SpeechHelper;
+import io.github.gohoski.numai.util.WatchUiHelper;
 
 public class MainActivity extends Activity {
     private static final int REQUEST_CODE_PICK_IMAGE = 1;
+    private static final int REQUEST_CODE_VOICE_INPUT = 3;
+    private static final int REQUEST_CODE_DRIVE_BACKUP = 4;
+    private static final int REQUEST_CODE_DRIVE_RESTORE = 5;
+    private static final int REQUEST_CODE_EXPORT_MD = 6;
+
+    private static final String[] STYLE_VALUES = new String[]{
+            "normal", "concise", "technical", "explanatory"
+    };
 
     private ApiService apiService;
     private GeminiImageService geminiImageService;
     private ConfigManager config;
+    private SpeechHelper speechHelper;
 
     private ListView msgList;
     private View helloLayout;
     private EditText input;
     private MessageAdapter adapter;
     private ImageButton sendBtn;
+    private ImageButton micBtn;
     private ToggleButton thinkingToggle;
     private ToggleButton imageToggle;
     private ProgressBar progressBar;
     private TextView imgCount;
     private TextView sendingStatus;
+    private TextView activeModelChip;
+    private TextView quickNewChatBtn;
+    private TextView quickMenuBtn;
+    private FrameLayout quickPromptsWrapper;
     private boolean autoScroll = true;
     private boolean isGenerating = false;
     private boolean isThinkingState = false;
@@ -109,12 +135,12 @@ public class MainActivity extends Activity {
     private ImageButton attachBtn;
     private FrameLayout previewWrapper;
     private LinearLayout previewContainer;
-    private int pendingImageLoads = 0;
+    private final AttachmentQueue attachmentQueue = new AttachmentQueue();
     private final Object bufferLock = new Object();
     private final StringBuilder thinkBuffer = new StringBuilder();
     private final StringBuilder contentBuffer = new StringBuilder();
-    private final List<String> inputImages = new ArrayList<String>();
     private long nextImageId = System.currentTimeMillis();
+    private Chat pendingMarkdownExportChat;
 
     private static class StreamToolCall {
         String id = "";
@@ -141,10 +167,12 @@ public class MainActivity extends Activity {
         }
         UPDATE_DELAY_MS = config.getConfig().getUpdateDelay();
 
+        if (Integer.parseInt(Build.VERSION.SDK) >= 4) {
+            speechHelper = new SpeechHelper(this);
+        }
+
         if (savedInstanceState == null) {
             ChatManager.getInstance().loadChats(this);
-            // Keep the process-local current chat when returning from Settings
-            // or another Activity; the Chats menu is the explicit new-chat action.
         }
 
         apiService = new ApiService(this);
@@ -154,6 +182,17 @@ public class MainActivity extends Activity {
         input = (EditText) findViewById(R.id.message_input);
         sendBtn = (ImageButton) findViewById(R.id.send_button);
         attachBtn = (ImageButton) findViewById(R.id.attach_button);
+        micBtn = (ImageButton) findViewById(R.id.mic_button);
+        activeModelChip = (TextView) findViewById(R.id.active_model_chip);
+        quickNewChatBtn = (TextView) findViewById(R.id.quick_new_chat);
+        quickMenuBtn = (TextView) findViewById(R.id.quick_menu_btn);
+        quickPromptsWrapper = (FrameLayout) findViewById(R.id.quick_prompts_wrapper);
+
+        setupQuickHeaderBar();
+        setupMiddleActionControls();
+        setupQuickStarterPrompts();
+        applyWatchModeUi();
+
         previewWrapper = (FrameLayout) findViewById(R.id.attachment_preview_wrapper);
         if (previewWrapper != null) {
             previewContainer = new LinearLayout(this);
@@ -179,7 +218,7 @@ public class MainActivity extends Activity {
         imgCount = (TextView) findViewById(R.id.img_count);
         imgCount.setOnClickListener(new OnClickListener() {
             public void onClick(View view) {
-                if (!inputImages.isEmpty()) {
+                if (attachmentQueue.hasAnyPendingOrReady()) {
                     discardPendingImages();
                     Toast.makeText(MainActivity.this, R.string.attachments_cleared,
                             Toast.LENGTH_SHORT).show();
@@ -189,7 +228,9 @@ public class MainActivity extends Activity {
 
         sendBtn.setOnClickListener(new OnClickListener() {
             public void onClick(View v) {
-                if (isGenerating) {
+                if (attachmentQueue.isSendQueued()) {
+                    cancelQueuedSend();
+                } else if (isGenerating) {
                     stopGeneration();
                 } else {
                     sendMessage();
@@ -199,17 +240,12 @@ public class MainActivity extends Activity {
 
         attachBtn.setOnClickListener(new OnClickListener() {
             public void onClick(View view) {
-                Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
-                intent.setType("image/*");
-                // Use the raw extra name so the app can keep its API 1 compatibility.
-                // Android 4.3+ file pickers return multiple selections through ClipData.
-                intent.putExtra("android.intent.extra.ALLOW_MULTIPLE", true);
-                startActivityForResult(Intent.createChooser(intent, getString(R.string.select_picture)), REQUEST_CODE_PICK_IMAGE);
+                openImagePicker();
             }
         });
         attachBtn.setOnLongClickListener(new View.OnLongClickListener() {
             public boolean onLongClick(View view) {
-                if (inputImages.isEmpty()) return false;
+                if (!attachmentQueue.hasAnyPendingOrReady()) return false;
                 discardPendingImages();
                 Toast.makeText(MainActivity.this, R.string.attachments_cleared,
                         Toast.LENGTH_SHORT).show();
@@ -231,19 +267,19 @@ public class MainActivity extends Activity {
         updateEmptyState();
         resumeGenerationForCurrentChat();
 
-        if (config.getConfig().getShrinkThink()) {
+        if (config.getConfig().getShrinkThink() && thinkingToggle != null) {
             LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) thinkingToggle.getLayoutParams();
             params.bottomMargin = (int) (3 * getResources().getDisplayMetrics().density + 0.5f);
             thinkingToggle.setLayoutParams(params);
         }
 
         msgList.setOnScrollListener(new AbsListView.OnScrollListener() {
-            public void onScrollStateChanged(android.widget.AbsListView view, int scrollState) {
+            public void onScrollStateChanged(AbsListView view, int scrollState) {
                 if (scrollState == SCROLL_STATE_TOUCH_SCROLL || scrollState == SCROLL_STATE_FLING) {
                     autoScroll = false;
                 }
             }
-            public void onScroll(android.widget.AbsListView view, int firstVisibleItem, int visibleItemCount, int totalItemCount) {}
+            public void onScroll(AbsListView view, int firstVisibleItem, int visibleItemCount, int totalItemCount) {}
         });
 
         msgList.setOnItemLongClickListener(new AdapterView.OnItemLongClickListener() {
@@ -252,25 +288,426 @@ public class MainActivity extends Activity {
                 if (position < 0 || position >= adapter.getCount()) return true;
                 final Message selectedMsg = adapter.getItem(position);
                 if (selectedMsg == null) return true;
-
-                String[] options = new String[]{getString(android.R.string.copy), getString(R.string.regenerate)};
-                new AlertDialog.Builder(MainActivity.this)
-                        .setItems(options, new DialogInterface.OnClickListener() {
-                            @Override
-                            public void onClick(DialogInterface dialog, int which) {
-                                if (which == 0) {
-                                    ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-                                    clipboard.setText(selectedMsg.getContent());
-                                    Toast.makeText(MainActivity.this, R.string.text_copied, Toast.LENGTH_SHORT).show();
-                                } else if (which == 1) {
-                                    regenerateFromMessage(selectedMsg);
-                                }
-                            }
-                        })
-                        .show();
+                showMessageActionsDialog(selectedMsg);
                 return true;
             }
         });
+    }
+
+    private void openImagePicker() {
+        Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+        intent.setType("image/*");
+        // Use the raw extra name so the app can keep its API 1 compatibility.
+        // Android 4.3+ file pickers return multiple selections through ClipData.
+        intent.putExtra("android.intent.extra.ALLOW_MULTIPLE", true);
+        startActivityForResult(Intent.createChooser(intent, getString(R.string.select_picture)), REQUEST_CODE_PICK_IMAGE);
+    }
+
+    private void setupQuickHeaderBar() {
+        updateHeaderChip();
+        if (activeModelChip != null) {
+            activeModelChip.setOnClickListener(new OnClickListener() {
+                public void onClick(View v) {
+                    showQuickModelPicker();
+                }
+            });
+        }
+        if (quickNewChatBtn != null) {
+            quickNewChatBtn.setOnClickListener(new OnClickListener() {
+                public void onClick(View v) {
+                    ChatManager.getInstance().startNewChat();
+                    refreshMessageAdapter();
+                }
+            });
+        }
+        if (quickMenuBtn != null) {
+            quickMenuBtn.setOnClickListener(new OnClickListener() {
+                public void onClick(View v) {
+                    showQuickMenuDialog();
+                }
+            });
+        }
+    }
+
+    private void updateHeaderChip() {
+        if (activeModelChip == null || config == null) return;
+        String chatModel = config.getConfig().getChatModel();
+        if (chatModel == null || chatModel.trim().length() == 0) {
+            activeModelChip.setText(R.string.no_model_selected);
+        } else {
+            activeModelChip.setText(chatModel);
+        }
+    }
+
+    private void setupMiddleActionControls() {
+        FrameLayout wrapper = (FrameLayout) findViewById(R.id.middle_controls_wrapper);
+        LinearLayout container = (LinearLayout) findViewById(R.id.middle_controls_container);
+        if (wrapper != null && container != null && Integer.parseInt(Build.VERSION.SDK) >= 3) {
+            wrapper.removeView(container);
+            android.widget.HorizontalScrollView hsv = new android.widget.HorizontalScrollView(this);
+            hsv.setHorizontalScrollBarEnabled(false);
+            hsv.setLayoutParams(new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.FILL_PARENT, ViewGroup.LayoutParams.FILL_PARENT));
+            hsv.addView(container, new ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.FILL_PARENT));
+            wrapper.addView(hsv);
+        }
+
+        if (micBtn != null) {
+            if (WatchUiHelper.isVoiceInputAvailable(this)) {
+                micBtn.setImageResource(android.R.drawable.ic_btn_speak_now);
+                micBtn.setVisibility(View.VISIBLE);
+                micBtn.setOnClickListener(new OnClickListener() {
+                    public void onClick(View v) {
+                        try {
+                            startActivityForResult(
+                                    WatchUiHelper.createVoiceInputIntent(getString(R.string.ask_anything)),
+                                    REQUEST_CODE_VOICE_INPUT);
+                        } catch (Exception e) {
+                            Toast.makeText(MainActivity.this, e.getMessage(), Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                });
+            } else {
+                micBtn.setVisibility(View.GONE);
+            }
+        }
+    }
+
+    private void setupQuickStarterPrompts() {
+        if (quickPromptsWrapper == null) return;
+        quickPromptsWrapper.removeAllViews();
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER);
+
+        final int[] labelIds = new int[]{
+                R.string.quick_prompt_summarize,
+                R.string.quick_prompt_explain,
+                R.string.quick_prompt_translate,
+                R.string.quick_prompt_photo
+        };
+        final int[] textIds = new int[]{
+                R.string.quick_prompt_summarize_text,
+                R.string.quick_prompt_explain_text,
+                R.string.quick_prompt_translate_text,
+                R.string.quick_prompt_photo_text
+        };
+        boolean watch = WatchUiHelper.isWatchMode(this, config.getWatchMode());
+        int margin = WatchUiHelper.dp(this, 3);
+        for (int i = 0; i < labelIds.length; i++) {
+            final int promptRes = textIds[i];
+            final boolean isPhotoPrompt = (labelIds[i] == R.string.quick_prompt_photo);
+            Button chip = new Button(this);
+            chip.setText(labelIds[i]);
+            chip.setTextSize(watch ? 11f : 12f);
+            int padH = WatchUiHelper.dp(this, watch ? 8 : 10);
+            int padV = WatchUiHelper.dp(this, watch ? 4 : 6);
+            chip.setPadding(padH, padV, padH, padV);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.setMargins(margin, 0, margin, 0);
+            chip.setOnClickListener(new OnClickListener() {
+                public void onClick(View v) {
+                    if (input != null) {
+                        String prompt = getString(promptRes);
+                        input.setText(prompt);
+                        input.setSelection(prompt.length());
+                        input.requestFocus();
+                    }
+                    if (isPhotoPrompt && !attachmentQueue.hasAnyPendingOrReady()) {
+                        openImagePicker();
+                    }
+                }
+            });
+            row.addView(chip, lp);
+        }
+
+        if (Integer.parseInt(Build.VERSION.SDK) >= 3) {
+            android.widget.HorizontalScrollView hsv = new android.widget.HorizontalScrollView(this);
+            hsv.setHorizontalScrollBarEnabled(false);
+            hsv.addView(row, new ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            quickPromptsWrapper.addView(hsv, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.FILL_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        } else {
+            quickPromptsWrapper.addView(row, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+    }
+
+    private void applyWatchModeUi() {
+        if (config == null) return;
+        boolean watch = WatchUiHelper.isWatchMode(this, config.getWatchMode());
+
+        View headerRow = findViewById(R.id.quick_header_row);
+        if (headerRow != null) {
+            ViewGroup.LayoutParams lp = headerRow.getLayoutParams();
+            if (lp != null) {
+                lp.height = WatchUiHelper.dp(this, watch ? 30 : 34);
+                headerRow.setLayoutParams(lp);
+            }
+        }
+        if (activeModelChip != null) {
+            activeModelChip.setTextSize(watch ? 11f : 12f);
+        }
+        View actionRow = findViewById(R.id.action_bar_row);
+        if (actionRow != null) {
+            ViewGroup.LayoutParams lp = actionRow.getLayoutParams();
+            if (lp != null) {
+                lp.height = WatchUiHelper.dp(this, watch ? 40 : 46);
+                actionRow.setLayoutParams(lp);
+            }
+        }
+        if (msgList != null) {
+            int p = WatchUiHelper.dp(this, watch ? 3 : 6);
+            msgList.setPadding(p, p, p, p);
+        }
+        if (input != null) {
+            input.setMaxLines(watch ? 3 : 4);
+            input.setTextSize(watch ? 13f : 14f);
+        }
+        ImageView bugdroid = (ImageView) findViewById(R.id.bugdroid);
+        if (bugdroid != null) {
+            int size = WatchUiHelper.dp(this, watch ? 56 : 96);
+            ViewGroup.LayoutParams lp = bugdroid.getLayoutParams();
+            if (lp != null) {
+                lp.width = size;
+                lp.height = size;
+                bugdroid.setLayoutParams(lp);
+            }
+        }
+        TextView helloTitle = (TextView) findViewById(R.id.hello_title);
+        if (helloTitle != null) {
+            helloTitle.setTextSize(watch ? 15f : 18f);
+        }
+    }
+
+    private void showQuickMenuDialog() {
+        String[] items = new String[]{
+                getString(R.string.chats),
+                getString(R.string.stats),
+                getString(R.string.response_style_label),
+                getString(R.string.drive_backup),
+                getString(R.string.settings),
+                getString(R.string.about),
+                getString(R.string.exit)
+        };
+        new AlertDialog.Builder(this)
+                .setItems(items, new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface dialog, int which) {
+                        switch (which) {
+                            case 0: showChatsDialog(); break;
+                            case 1: StatsDialog.show(MainActivity.this); break;
+                            case 2: showResponseStylePicker(); break;
+                            case 3: showDriveBackupDialog(); break;
+                            case 4:
+                                startActivity(new Intent(MainActivity.this, SettingsActivity.class));
+                                finish();
+                                break;
+                            case 5: showAboutDialog(); break;
+                            case 6: exitApp(); break;
+                        }
+                    }
+                })
+                .show();
+    }
+
+    private void showResponseStylePicker() {
+        String[] labels = new String[]{
+                getString(R.string.response_style_normal),
+                getString(R.string.response_style_concise),
+                getString(R.string.response_style_technical),
+                getString(R.string.response_style_explanatory)
+        };
+        int current = 0;
+        String curStyle = config.getResponseStyle();
+        for (int i = 0; i < STYLE_VALUES.length; i++) {
+            if (STYLE_VALUES[i].equalsIgnoreCase(curStyle)) {
+                current = i;
+                break;
+            }
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.response_style_label)
+                .setSingleChoiceItems(labels, current, new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface dialog, int which) {
+                        if (which >= 0 && which < STYLE_VALUES.length) {
+                            config.updateResponseStyle(STYLE_VALUES[which]);
+                        }
+                        dialog.dismiss();
+                    }
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    private void showQuickModelPicker() {
+        List<ModelInfo> cached = config.getActiveProviderSettings().getCachedModels();
+        if (cached != null && !cached.isEmpty()) {
+            displayQuickModelPicker(cached);
+            return;
+        }
+        final Loading loading = new Loading(this);
+        apiService.getModelInfos(new ApiCallback<ArrayList<ModelInfo>>() {
+            public void onSuccess(ArrayList<ModelInfo> models) {
+                loading.dismiss();
+                config.replaceModelCache(config.getActiveProviderId(), models);
+                displayQuickModelPicker(models);
+            }
+
+            public void onError(ApiError error) {
+                loading.dismiss();
+                Toast.makeText(MainActivity.this, error.getMessage(), Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    private void displayQuickModelPicker(List<ModelInfo> models) {
+        ModelPickerDialog.show(this, getString(R.string.switch_model),
+                models, config.getConfig().getChatModel(),
+                new ModelPickerDialog.Callback() {
+                    public void onModelSelected(ModelInfo model) {
+                        config.updateChatModel(model.getId());
+                        updateHeaderChip();
+                    }
+
+                    public void onRefreshRequested() {
+                        config.invalidateModelCache(config.getActiveProviderId());
+                        showQuickModelPicker();
+                    }
+                });
+    }
+
+    private void showDriveBackupDialog() {
+        String[] options = new String[]{
+                getString(R.string.save_to_drive),
+                getString(R.string.restore_from_drive)
+        };
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.drive_backup)
+                .setItems(options, new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface dialog, int which) {
+                        if (which == 0) {
+                            String json = BackupManager.buildFullBackupJson(MainActivity.this);
+                            if (!BackupManager.launchSaveToDrive(MainActivity.this,
+                                    "numAi-backup.json", "application/json",
+                                    REQUEST_CODE_DRIVE_BACKUP)) {
+                                BackupManager.shareTextToDrive(MainActivity.this,
+                                        getString(R.string.drive_backup), json);
+                            }
+                        } else if (which == 1) {
+                            BackupManager.launchRestoreFromDrive(MainActivity.this,
+                                    REQUEST_CODE_DRIVE_RESTORE);
+                        }
+                    }
+                })
+                .show();
+    }
+
+    private void showMessageActionsDialog(final Message selectedMsg) {
+        final List<String> labels = new ArrayList<String>();
+        final List<Integer> actions = new ArrayList<Integer>();
+
+        labels.add(getString(android.R.string.copy));
+        actions.add(Integer.valueOf(0));
+
+        final String extractedCode = extractCodeBlocks(selectedMsg.getContent());
+        if (extractedCode.length() > 0) {
+            labels.add(getString(R.string.copy_code));
+            actions.add(Integer.valueOf(1));
+        }
+        if (speechHelper != null && !selectedMsg.isSent()) {
+            labels.add(getString(speechHelper.isSpeaking() ?
+                    R.string.stop_speaking : R.string.speak_message));
+            actions.add(Integer.valueOf(2));
+        }
+        if (selectedMsg.isSent()) {
+            labels.add(getString(R.string.edit_resend));
+            actions.add(Integer.valueOf(3));
+        }
+        labels.add(getString(R.string.regenerate));
+        actions.add(Integer.valueOf(4));
+
+        labels.add(getString(R.string.share_text));
+        actions.add(Integer.valueOf(5));
+
+        new AlertDialog.Builder(this)
+                .setItems(labels.toArray(new String[0]), new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        if (which < 0 || which >= actions.size()) return;
+                        int action = actions.get(which).intValue();
+                        if (action == 0) {
+                            ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                            clipboard.setText(selectedMsg.getContent());
+                            Toast.makeText(MainActivity.this, R.string.text_copied, Toast.LENGTH_SHORT).show();
+                        } else if (action == 1) {
+                            ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                            clipboard.setText(extractedCode);
+                            Toast.makeText(MainActivity.this, R.string.code_copied, Toast.LENGTH_SHORT).show();
+                        } else if (action == 2 && speechHelper != null) {
+                            if (speechHelper.isSpeaking()) {
+                                speechHelper.stop();
+                            } else if (!speechHelper.speak(selectedMsg.getContent())) {
+                                Toast.makeText(MainActivity.this, R.string.tts_unavailable, Toast.LENGTH_SHORT).show();
+                            }
+                        } else if (action == 3) {
+                            showEditAndResendDialog(selectedMsg);
+                        } else if (action == 4) {
+                            regenerateFromMessage(selectedMsg);
+                        } else if (action == 5) {
+                            BackupManager.shareTextToDrive(MainActivity.this,
+                                    "numAi", selectedMsg.getContent());
+                        }
+                    }
+                })
+                .show();
+    }
+
+    private void showEditAndResendDialog(final Message selectedMsg) {
+        final EditText editor = new EditText(this);
+        editor.setText(selectedMsg.getContent());
+        editor.setSingleLine(false);
+        editor.setMaxLines(6);
+        int pad = WatchUiHelper.dp(this, 10);
+        editor.setPadding(pad, pad, pad, pad);
+
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.edit_resend)
+                .setView(editor)
+                .setPositiveButton(android.R.string.ok, new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface dialog, int which) {
+                        String updated = editor.getText().toString().trim();
+                        if (updated.length() == 0 && (selectedMsg.getInputImages() == null ||
+                                selectedMsg.getInputImages().isEmpty())) {
+                            return;
+                        }
+                        selectedMsg.setContent(updated);
+                        selectedMsg.setError(false);
+                        regenerateFromMessage(selectedMsg);
+                    }
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    static String extractCodeBlocks(String content) {
+        if (content == null || content.indexOf("```") < 0) return "";
+        StringBuilder sb = new StringBuilder();
+        int pos = 0;
+        while (pos < content.length()) {
+            int start = content.indexOf("```", pos);
+            if (start < 0) break;
+            int lineBreak = content.indexOf('\n', start + 3);
+            int codeStart = lineBreak >= 0 ? lineBreak + 1 : start + 3;
+            int end = content.indexOf("```", codeStart);
+            if (end < 0) break;
+            if (sb.length() > 0) sb.append("\n\n");
+            sb.append(content.substring(codeStart, end).trim());
+            pos = end + 3;
+        }
+        return sb.toString();
     }
 
     private void regenerateFromMessage(final Message selectedMsg) {
@@ -294,18 +731,18 @@ public class MainActivity extends Activity {
 
         autoScroll = true;
         currentStream = null;
+        discardPendingImages();
+
+        ChatManager.getInstance().onMessageAdded(this);
+        refreshMessageAdapter();
 
         sendBtn.setImageResource(R.drawable.ic_action_stop);
         sendBtn.setContentDescription(getString(R.string.stop_generation));
         input.setEnabled(false);
         attachBtn.setEnabled(false);
         progressBar.setVisibility(View.VISIBLE);
-        discardPendingImages();
 
-        ChatManager.getInstance().onMessageAdded(this);
-        refreshMessageAdapter();
-
-        requestAICompletion();
+        requestAICompletion(thinkingToggle != null && thinkingToggle.isChecked());
     }
 
     @Override
@@ -324,79 +761,93 @@ public class MainActivity extends Activity {
                 startActivity(new Intent(this, SettingsActivity.class));
                 finish();
                 return true;
+            case R.id.stats:
+                StatsDialog.show(this);
+                return true;
+            case R.id.backup_drive:
+                showDriveBackupDialog();
+                return true;
             case R.id.exit:
-                currentGenerationId++;
-                isCancelled = true;
-                if (currentStream != null) {
-                    try {
-                        currentStream.close();
-                    } catch (IOException ignored) {}
-                }
-                android.os.Process.killProcess(android.os.Process.myPid());
+                exitApp();
                 return true;
             case R.id.about:
-                LinearLayout layout = new LinearLayout(this);
-                layout.setOrientation(LinearLayout.VERTICAL);
-                layout.setPadding(15, 15, 15, 15);
-
-                final TextView app = new TextView(this);
-                app.setText(getString(R.string.app_name) + " " + BuildConfig.VERSION_NAME);
-                app.setTypeface(null, Typeface.BOLD);
-                app.setTextSize(20);
-                app.setGravity(Gravity.CENTER_HORIZONTAL);
-                layout.addView(app);
-
-                final ImageView imageView = new ImageView(this);
-                imageView.setLayoutParams(new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.FILL_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                ));
-                imageView.setImageResource(R.drawable.main_icon);
-                layout.addView(imageView);
-
-                final TextView text = new TextView(this);
-                String ccLicense = getString(R.string.about_cc);
-                SpannableStringBuilder sb = new SpannableStringBuilder(
-                        getString(R.string.about_, ccLicense) + "\n\nMIT License\n" +
-                                "\n" +
-                                "Copyright (c) 2021-2026 Arman Jussupgaliyev\n" +
-                                "\n" +
-                                "Permission is hereby granted, free of charge, to any person obtaining a copy\n" +
-                                "of this software and associated documentation files (the \"Software\"), to deal\n" +
-                                "in the Software without restriction, including without limitation the rights\n" +
-                                "to use, copy, modify, merge, publish, distribute, sublicense, and/or sell\n" +
-                                "copies of the Software, and to permit persons to whom the Software is\n" +
-                                "furnished to do so, subject to the following conditions:\n" +
-                                "\n" +
-                                "The above copyright notice and this permission notice shall be included in all\n" +
-                                "copies or substantial portions of the Software.\n" +
-                                "\n" +
-                                "THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\n" +
-                                "IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\n" +
-                                "FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\n" +
-                                "AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\n" +
-                                "LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\n" +
-                                "OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\n" +
-                                "SOFTWARE.");
-                int linkStart = sb.toString().indexOf(ccLicense);
-                if (linkStart >= 0)
-                    sb.setSpan(new URLSpan("https://creativecommons.org/licenses/by/3.0/"),
-                            linkStart, linkStart + ccLicense.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                text.setText(sb);
-                text.setMovementMethod(LinkMovementMethod.getInstance());
-                layout.addView(text);
-
-                ScrollView scrollView = new ScrollView(this);
-                scrollView.addView(layout);
-
-                new android.app.AlertDialog.Builder(this)
-                        .setTitle(R.string.about)
-                        .setView(scrollView)
-                        .setNeutralButton(android.R.string.ok, null).show();
+                showAboutDialog();
                 return true;
             default:
                 return super.onOptionsItemSelected(item);
         }
+    }
+
+    private void exitApp() {
+        currentGenerationId++;
+        isCancelled = true;
+        if (currentStream != null) {
+            try {
+                currentStream.close();
+            } catch (IOException ignored) {}
+        }
+        android.os.Process.killProcess(android.os.Process.myPid());
+    }
+
+    private void showAboutDialog() {
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.setPadding(15, 15, 15, 15);
+
+        final TextView app = new TextView(this);
+        app.setText(getString(R.string.app_name) + " " + BuildConfig.VERSION_NAME);
+        app.setTypeface(null, Typeface.BOLD);
+        app.setTextSize(20);
+        app.setGravity(Gravity.CENTER_HORIZONTAL);
+        layout.addView(app);
+
+        final ImageView imageView = new ImageView(this);
+        imageView.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.FILL_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+        imageView.setImageResource(R.drawable.main_icon);
+        layout.addView(imageView);
+
+        final TextView text = new TextView(this);
+        String ccLicense = getString(R.string.about_cc);
+        SpannableStringBuilder sb = new SpannableStringBuilder(
+                getString(R.string.about_, ccLicense) + "\n\nMIT License\n" +
+                        "\n" +
+                        "Copyright (c) 2021-2026 Arman Jussupgaliyev\n" +
+                        "\n" +
+                        "Permission is hereby granted, free of charge, to any person obtaining a copy\n" +
+                        "of this software and associated documentation files (the \"Software\"), to deal\n" +
+                        "in the Software without restriction, including without limitation the rights\n" +
+                        "to use, copy, modify, merge, publish, distribute, sublicense, and/or sell\n" +
+                        "copies of the Software, and to permit persons to whom the Software is\n" +
+                        "furnished to do so, subject to the following conditions:\n" +
+                        "\n" +
+                        "The above copyright notice and this permission notice shall be included in all\n" +
+                        "copies or substantial portions of the Software.\n" +
+                        "\n" +
+                        "THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\n" +
+                        "IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\n" +
+                        "FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\n" +
+                        "AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\n" +
+                        "LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\n" +
+                        "OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\n" +
+                        "SOFTWARE.");
+        int linkStart = sb.toString().indexOf(ccLicense);
+        if (linkStart >= 0)
+            sb.setSpan(new URLSpan("https://creativecommons.org/licenses/by/3.0/"),
+                    linkStart, linkStart + ccLicense.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        text.setText(sb);
+        text.setMovementMethod(LinkMovementMethod.getInstance());
+        layout.addView(text);
+
+        ScrollView scrollView = new ScrollView(this);
+        scrollView.addView(layout);
+
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.about)
+                .setView(scrollView)
+                .setNeutralButton(android.R.string.ok, null).show();
     }
 
     private void hideKeyboard() {
@@ -423,7 +874,10 @@ public class MainActivity extends Activity {
         List<String> optionsList = new ArrayList<String>();
         optionsList.add(getString(R.string.new_chat));
         for (int i = 0; i < sortedChats.size(); i++) {
-            optionsList.add(sortedChats.get(i).getTitle());
+            Chat c = sortedChats.get(i);
+            String title = c.getTitle();
+            if (title == null || title.length() == 0) title = "Chat";
+            optionsList.add(title);
         }
         final String[] options = optionsList.toArray(new String[0]);
 
@@ -445,7 +899,12 @@ public class MainActivity extends Activity {
     }
 
     private void showChatOptionsDialog(final Chat chat) {
-        String[] actions = new String[]{getString(R.string.open), getString(R.string.delete)};
+        String[] actions = new String[]{
+                getString(R.string.open),
+                getString(R.string.rename),
+                getString(R.string.export_markdown),
+                getString(R.string.delete)
+        };
         new AlertDialog.Builder(this)
                 .setTitle(chat.getTitle())
                 .setItems(actions, new DialogInterface.OnClickListener() {
@@ -455,6 +914,10 @@ public class MainActivity extends Activity {
                             ChatManager.getInstance().setCurrentChat(MainActivity.this, chat);
                             refreshMessageAdapter();
                         } else if (which == 1) {
+                            showRenameChatDialog(chat);
+                        } else if (which == 2) {
+                            exportChatToMarkdown(chat);
+                        } else if (which == 3) {
                             confirmDeleteChat(chat);
                         }
                     }
@@ -462,11 +925,43 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+    private void showRenameChatDialog(final Chat chat) {
+        final EditText editor = new EditText(this);
+        editor.setSingleLine(true);
+        editor.setText(chat.getTitle());
+        int pad = WatchUiHelper.dp(this, 10);
+        editor.setPadding(pad, pad, pad, pad);
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.rename)
+                .setView(editor)
+                .setPositiveButton(android.R.string.ok, new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface dialog, int which) {
+                        ChatManager.getInstance().renameChat(
+                                MainActivity.this, chat, editor.getText().toString());
+                        Toast.makeText(MainActivity.this, R.string.chat_renamed, Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    private void exportChatToMarkdown(Chat chat) {
+        ChatManager.getInstance().ensureMessagesLoaded(this, chat);
+        pendingMarkdownExportChat = chat;
+        String safeName = (chat.getTitle() == null || chat.getTitle().trim().length() == 0) ?
+                "numAi-chat.md" : chat.getTitle().replaceAll("[^a-zA-Z0-9._-]", "_") + ".md";
+        if (!BackupManager.launchSaveToDrive(this, safeName, "text/markdown", REQUEST_CODE_EXPORT_MD)) {
+            String md = BackupManager.exportChatMarkdown(chat);
+            BackupManager.shareTextToDrive(this, chat.getTitle(), md);
+            pendingMarkdownExportChat = null;
+        }
+    }
+
     private void confirmDeleteChat(final Chat chat) {
         new AlertDialog.Builder(this)
                 .setTitle(R.string.delete_chat_title)
                 .setMessage(getString(R.string.delete_chat_message, chat.getTitle()))
-                    .setPositiveButton(R.string.delete, new DialogInterface.OnClickListener() {
+                .setPositiveButton(R.string.delete, new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
                         String generationId = ChatProcessingService.getActiveGenerationId(chat.getId());
@@ -495,6 +990,7 @@ public class MainActivity extends Activity {
         activeChatGenerationId = null;
         autoScroll = true;
         discardPendingImages();
+        resetUiIdleControls();
         adapter = new MessageAdapter(this, MessageManager.getInstance().getMessages());
         msgList.setAdapter(adapter);
         scrollToBottom();
@@ -540,10 +1036,104 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        if (requestCode == REQUEST_CODE_PICK_IMAGE && resultCode == RESULT_OK && data != null) {
+        if (resultCode != RESULT_OK || data == null) return;
+
+        if (requestCode == REQUEST_CODE_PICK_IMAGE) {
             boolean processedMultiple = processSelectedImages(data);
             if (!processedMultiple && data.getData() != null) {
                 processSelectedImage(data.getData());
+            }
+        } else if (requestCode == REQUEST_CODE_VOICE_INPUT) {
+            ArrayList<String> results = data.getStringArrayListExtra("android.speech.extra.RESULTS");
+            if (results != null && !results.isEmpty() && input != null) {
+                String spoken = results.get(0);
+                if (spoken != null && spoken.trim().length() > 0) {
+                    String current = input.getText().toString();
+                    String combined = current.trim().length() == 0 ?
+                            spoken.trim() : current + " " + spoken.trim();
+                    input.setText(combined);
+                    input.setSelection(combined.length());
+                }
+            }
+        } else if (requestCode == REQUEST_CODE_DRIVE_BACKUP && data.getData() != null) {
+            final Uri uri = data.getData();
+            new Thread(new Runnable() {
+                public void run() {
+                    try {
+                        String json = BackupManager.buildFullBackupJson(MainActivity.this);
+                        BackupManager.writeTextToUri(MainActivity.this, uri, json);
+                        runOnUiThread(new Runnable() {
+                            public void run() {
+                                Toast.makeText(MainActivity.this, R.string.backup_saved,
+                                        Toast.LENGTH_SHORT).show();
+                            }
+                        });
+                    } catch (final Exception e) {
+                        runOnUiThread(new Runnable() {
+                            public void run() {
+                                Toast.makeText(MainActivity.this,
+                                        getString(R.string.backup_failed, e.getMessage()),
+                                        Toast.LENGTH_LONG).show();
+                            }
+                        });
+                    }
+                }
+            }).start();
+        } else if (requestCode == REQUEST_CODE_DRIVE_RESTORE && data.getData() != null) {
+            final Uri uri = data.getData();
+            new Thread(new Runnable() {
+                public void run() {
+                    try {
+                        String raw = BackupManager.readTextFromUri(MainActivity.this, uri);
+                        final int count = BackupManager.restoreFullBackupJson(MainActivity.this, raw);
+                        runOnUiThread(new Runnable() {
+                            public void run() {
+                                Toast.makeText(MainActivity.this,
+                                        getString(R.string.backup_restored, count),
+                                        Toast.LENGTH_LONG).show();
+                                applyWatchModeUi();
+                                updateHeaderChip();
+                                refreshMessageAdapter();
+                            }
+                        });
+                    } catch (final Exception e) {
+                        runOnUiThread(new Runnable() {
+                            public void run() {
+                                Toast.makeText(MainActivity.this,
+                                        getString(R.string.backup_restore_failed, e.getMessage()),
+                                        Toast.LENGTH_LONG).show();
+                            }
+                        });
+                    }
+                }
+            }).start();
+        } else if (requestCode == REQUEST_CODE_EXPORT_MD && data.getData() != null) {
+            final Uri uri = data.getData();
+            final Chat target = pendingMarkdownExportChat;
+            pendingMarkdownExportChat = null;
+            if (target != null) {
+                new Thread(new Runnable() {
+                    public void run() {
+                        try {
+                            String md = BackupManager.exportChatMarkdown(target);
+                            BackupManager.writeTextToUri(MainActivity.this, uri, md);
+                            runOnUiThread(new Runnable() {
+                                public void run() {
+                                    Toast.makeText(MainActivity.this, R.string.markdown_saved,
+                                            Toast.LENGTH_SHORT).show();
+                                }
+                            });
+                        } catch (final Exception e) {
+                            runOnUiThread(new Runnable() {
+                                public void run() {
+                                    Toast.makeText(MainActivity.this,
+                                            getString(R.string.backup_failed, e.getMessage()),
+                                            Toast.LENGTH_LONG).show();
+                                }
+                            });
+                        }
+                    }
+                }).start();
             }
         }
     }
@@ -551,6 +1141,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (config != null) {
+            updateHeaderChip();
+            applyWatchModeUi();
+        }
         resumeGenerationForCurrentChat();
     }
 
@@ -558,27 +1152,32 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         generationHandler.removeCallbacksAndMessages(null);
         discardPendingImages();
+        if (speechHelper != null) {
+            speechHelper.shutdown();
+            speechHelper = null;
+        }
         super.onDestroy();
     }
 
     private void discardPendingImages() {
-        for (int i = 0; i < inputImages.size(); i++) {
-            String fileName = inputImages.get(i);
+        List<String> files = attachmentQueue.clearAll();
+        for (int i = 0; i < files.size(); i++) {
+            String fileName = files.get(i);
             if (fileName != null && !fileName.startsWith("data:image")) {
                 deleteFile(fileName);
             }
         }
-        inputImages.clear();
         if (previewContainer != null) {
             for (int i = 0; i < previewContainer.getChildCount(); i++) {
                 View child = previewContainer.getChildAt(i);
                 if (child != null) {
-                    Object tag = child.getTag();
-                    if (tag instanceof boolean[]) {
-                        ((boolean[]) tag)[0] = true;
-                    }
+                    View box = child.findViewById(R.id.preview_thumb_box);
+                    if (box != null) box.clearAnimation();
                     ImageView iv = (ImageView) child.findViewById(R.id.preview_image);
-                    if (iv != null) iv.setImageDrawable(null);
+                    if (iv != null) {
+                        iv.clearAnimation();
+                        iv.setImageDrawable(null);
+                    }
                 }
             }
             previewContainer.removeAllViews();
@@ -592,30 +1191,39 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void removeAttachment(View previewItem, String fileName, boolean[] isCancelled) {
-        if (isCancelled != null) {
-            isCancelled[0] = true;
-        }
-        if (fileName != null) {
-            deleteFile(fileName);
-            inputImages.remove(fileName);
+    private void removeAttachment(View previewItem, AttachmentQueue.Slot slot) {
+        if (slot != null) {
+            attachmentQueue.cancelSlot(slot);
+            if (slot.fileName != null) {
+                deleteFile(slot.fileName);
+            }
         }
         if (previewItem != null && previewContainer != null) {
+            View box = previewItem.findViewById(R.id.preview_thumb_box);
+            if (box != null) box.clearAnimation();
             ImageView iv = (ImageView) previewItem.findViewById(R.id.preview_image);
-            if (iv != null) iv.setImageDrawable(null);
+            if (iv != null) {
+                iv.clearAnimation();
+                iv.setImageDrawable(null);
+            }
             previewContainer.removeView(previewItem);
             if (previewContainer.getChildCount() == 0 && previewWrapper != null) {
                 previewWrapper.setVisibility(View.GONE);
             }
         }
-        if (imgCount != null) {
-            if (inputImages.isEmpty()) {
-                imgCount.setText("0");
-                imgCount.setVisibility(View.GONE);
-            } else {
-                imgCount.setText(String.valueOf(inputImages.size()));
-                imgCount.setVisibility(View.VISIBLE);
-            }
+        updateImageCountBadge();
+        maybeFlushQueuedSend();
+    }
+
+    private void updateImageCountBadge() {
+        if (imgCount == null) return;
+        int readyCount = attachmentQueue.getReadyCount();
+        if (readyCount <= 0) {
+            imgCount.setText("0");
+            imgCount.setVisibility(View.GONE);
+        } else {
+            imgCount.setText(String.valueOf(readyCount));
+            imgCount.setVisibility(View.VISIBLE);
         }
     }
 
@@ -652,6 +1260,8 @@ public class MainActivity extends Activity {
             return bmp;
         } catch (Exception e) {
             return null;
+        } catch (OutOfMemoryError oom) {
+            return null;
         } finally {
             if (fis != null) {
                 try { fis.close(); } catch (IOException ignored) {}
@@ -686,22 +1296,40 @@ public class MainActivity extends Activity {
     private void processSelectedImage(final Uri uri) {
         if (uri == null) return;
         final String fileName = "img_" + (nextImageId++) + ".jpg";
-        final boolean[] isCancelled = new boolean[]{false};
+        final AttachmentQueue.Slot slot = attachmentQueue.beginLoading(fileName);
 
         final View previewItem;
+        final View thumbBox;
         if (previewContainer != null) {
             previewItem = getLayoutInflater().inflate(R.layout.item_attachment_preview, previewContainer, false);
-            previewItem.setTag(isCancelled);
+            previewItem.setTag(slot);
+            thumbBox = previewItem.findViewById(R.id.preview_thumb_box);
             final ImageView previewImage = (ImageView) previewItem.findViewById(R.id.preview_image);
             final ProgressBar previewLoading = (ProgressBar) previewItem.findViewById(R.id.preview_loading);
+            final TextView previewSize = (TextView) previewItem.findViewById(R.id.preview_size);
             final View previewRemove = previewItem.findViewById(R.id.preview_remove);
 
             previewLoading.setVisibility(View.VISIBLE);
             previewImage.setVisibility(View.INVISIBLE);
+            if (previewSize != null) {
+                previewSize.setText("…");
+                previewSize.setVisibility(View.VISIBLE);
+            }
+
+            // Lightweight pulsing animation while compressing on smartwatch
+            Animation pulse = new AlphaAnimation(0.45f, 1.0f);
+            pulse.setDuration(550);
+            pulse.setRepeatMode(Animation.REVERSE);
+            pulse.setRepeatCount(Animation.INFINITE);
+            if (thumbBox != null) {
+                thumbBox.startAnimation(pulse);
+            } else {
+                previewItem.startAnimation(pulse);
+            }
 
             previewRemove.setOnClickListener(new OnClickListener() {
                 public void onClick(View v) {
-                    removeAttachment(previewItem, fileName, isCancelled);
+                    removeAttachment(previewItem, slot);
                 }
             });
 
@@ -711,9 +1339,13 @@ public class MainActivity extends Activity {
             }
         } else {
             previewItem = null;
+            thumbBox = null;
         }
 
-        pendingImageLoads++;
+        if (attachmentQueue.isSendQueued() && sendingStatus != null) {
+            sendingStatus.setText(getString(R.string.queued_sending_images,
+                    attachmentQueue.getLoadingCount()));
+        }
 
         new Thread(new Runnable() {
             public void run() {
@@ -721,12 +1353,18 @@ public class MainActivity extends Activity {
                 boolean success = false;
                 Bitmap thumbBitmap = null;
                 try {
-                    Bitmap bitmap = decodeSampledBitmap(MainActivity.this, uri, 1080, 1080);
-                    if (bitmap != null && !isCancelled[0]) {
+                    Bitmap bitmap = null;
+                    try {
+                        bitmap = decodeSampledBitmap(MainActivity.this, uri, 1080, 1080, false);
+                    } catch (OutOfMemoryError oom) {
+                        System.gc();
+                        bitmap = decodeSampledBitmap(MainActivity.this, uri, 720, 720, true);
+                    }
+                    if (bitmap != null && !slot.cancelled) {
                         fos = openFileOutput(fileName, Context.MODE_PRIVATE);
                         success = bitmap.compress(Bitmap.CompressFormat.JPEG, 75, fos);
 
-                        if (success && !isCancelled[0]) {
+                        if (success && !slot.cancelled) {
                             int w = bitmap.getWidth();
                             int h = bitmap.getHeight();
                             int maxDim = 128;
@@ -748,6 +1386,8 @@ public class MainActivity extends Activity {
                 } catch (Exception e) {
                     e.printStackTrace();
                     success = false;
+                } catch (OutOfMemoryError oom) {
+                    success = false;
                 } finally {
                     if (fos != null) {
                         try { fos.close(); } catch (IOException ignored) {}
@@ -759,19 +1399,19 @@ public class MainActivity extends Activity {
                 final long fileSize = success ? getFileStreamPath(fileName).length() : 0;
                 runOnUiThread(new Runnable() {
                     public void run() {
-                        pendingImageLoads--;
-                        if (isFinishing() || isCancelled[0]) {
+                        if (thumbBox != null) thumbBox.clearAnimation();
+                        if (previewItem != null) previewItem.clearAnimation();
+
+                        if (isFinishing() || slot.cancelled) {
                             deleteFile(fileName);
                             if (finalThumb != null) finalThumb.recycle();
+                            maybeFlushQueuedSend();
                             return;
                         }
 
                         if (finalSuccess && finalThumb != null) {
-                            inputImages.add(fileName);
-                            if (imgCount != null) {
-                                imgCount.setVisibility(View.VISIBLE);
-                                imgCount.setText(String.valueOf(inputImages.size()));
-                            }
+                            attachmentQueue.markReady(slot);
+                            updateImageCountBadge();
                             if (previewItem != null) {
                                 ImageView previewImage = (ImageView) previewItem.findViewById(R.id.preview_image);
                                 ProgressBar previewLoading = (ProgressBar) previewItem.findViewById(R.id.preview_loading);
@@ -780,6 +1420,9 @@ public class MainActivity extends Activity {
                                 if (previewImage != null) {
                                     previewImage.setVisibility(View.VISIBLE);
                                     previewImage.setImageBitmap(finalThumb);
+                                    Animation fadeIn = new AlphaAnimation(0.0f, 1.0f);
+                                    fadeIn.setDuration(180);
+                                    previewImage.startAnimation(fadeIn);
                                     previewImage.setOnClickListener(new OnClickListener() {
                                         public void onClick(View v) {
                                             showImagePreviewDialog(fileName);
@@ -793,6 +1436,7 @@ public class MainActivity extends Activity {
                                 }
                             }
                         } else {
+                            attachmentQueue.markFailed(slot);
                             deleteFile(fileName);
                             if (finalThumb != null) finalThumb.recycle();
                             if (previewItem != null && previewContainer != null) {
@@ -803,6 +1447,7 @@ public class MainActivity extends Activity {
                             }
                             Toast.makeText(MainActivity.this, R.string.space_fail, Toast.LENGTH_SHORT).show();
                         }
+                        maybeFlushQueuedSend();
                     }
                 });
             }
@@ -871,25 +1516,72 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void sendMessage() {
-        if (pendingImageLoads > 0) {
-            Toast.makeText(this, R.string.wait_images_loading, Toast.LENGTH_SHORT).show();
+    private void cancelQueuedSend() {
+        AttachmentQueue.QueuedSend draft = attachmentQueue.cancelQueuedSend();
+        if (draft != null && input != null) {
+            input.setText(draft.text);
+            input.setSelection(draft.text.length());
+        }
+        resetUiIdleControls();
+        Toast.makeText(this, R.string.queued_send_cancelled, Toast.LENGTH_SHORT).show();
+    }
+
+    private void maybeFlushQueuedSend() {
+        if (!attachmentQueue.isSendQueued()) return;
+        int remaining = attachmentQueue.getLoadingCount();
+        if (remaining > 0) {
+            if (sendingStatus != null) {
+                sendingStatus.setText(getString(R.string.queued_sending_images, remaining));
+            }
             return;
         }
+        AttachmentQueue.QueuedSend pending = attachmentQueue.pollReadyToDispatch();
+        if (pending == null) return;
+        if (pending.text.length() == 0 && attachmentQueue.getReadyCount() == 0) {
+            resetUiIdleControls();
+            Toast.makeText(this, R.string.space_fail, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        dispatchPreparedMessage(pending.text, pending.generateImage, pending.thinking);
+    }
+
+    private void sendMessage() {
         String text = input.getText().toString().trim();
         final boolean generateImage = imageToggle != null && imageToggle.isChecked();
+        final boolean thinking = thinkingToggle != null && thinkingToggle.isChecked();
         if (generateImage && text.length() == 0) {
             Toast.makeText(this, R.string.gemini_image_prompt_required, Toast.LENGTH_SHORT).show();
             return;
         }
-        if (text.length() == 0 && inputImages.isEmpty()) return;
+
+        // Claude-style async queue: allow sending while photos are still attaching
+        if (attachmentQueue.getLoadingCount() > 0) {
+            attachmentQueue.armQueuedSend(text, generateImage, thinking);
+            hideKeyboard();
+            input.setEnabled(false);
+            sendBtn.setImageResource(R.drawable.ic_action_stop);
+            sendBtn.setContentDescription(getString(R.string.stop_generation));
+            progressBar.setVisibility(View.VISIBLE);
+            if (sendingStatus != null) {
+                sendingStatus.setText(getString(R.string.queued_sending_images,
+                        attachmentQueue.getLoadingCount()));
+                sendingStatus.setVisibility(View.VISIBLE);
+            }
+            return;
+        }
+
+        if (text.length() == 0 && attachmentQueue.getReadyCount() == 0) return;
+        dispatchPreparedMessage(text, generateImage, thinking);
+    }
+
+    private void dispatchPreparedMessage(String text, boolean generateImage, boolean thinking) {
         if (isGenerating) {
             stopGeneration();
         }
         hideKeyboard();
         autoScroll = true;
         currentStream = null;
-        final List<String> selectedImages = new ArrayList<String>(inputImages);
+        final List<String> selectedImages = attachmentQueue.consumeReadyFiles();
         Message userMessage = new Message(Role.USER, text, selectedImages, null);
         MessageManager.getInstance().addMessage(userMessage);
         ChatManager.getInstance().onMessageAdded(this);
@@ -904,8 +1596,7 @@ public class MainActivity extends Activity {
                     R.string.sending_message : R.string.sending_images);
             sendingStatus.setVisibility(View.VISIBLE);
         }
-        inputImages.clear();
-        imgCount.setVisibility(View.GONE);
+        updateImageCountBadge();
         if (previewContainer != null) {
             previewContainer.removeAllViews();
         }
@@ -918,14 +1609,13 @@ public class MainActivity extends Activity {
         if (generateImage) {
             requestGeminiImage(text, selectedImages);
         } else {
-            requestAICompletion();
+            requestAICompletion(thinking);
         }
     }
 
-    private void requestAICompletion() {
+    private void requestAICompletion(boolean thinkingEnabled) {
         isGenerating = true;
         isCancelled = false;
-        final boolean thinkingEnabled = thinkingToggle.isChecked();
         final Chat targetChat = ChatManager.getInstance().getCurrentChat();
         final List<Message> messages = targetChat.getMessages();
         if (messages.isEmpty()) {
@@ -976,7 +1666,8 @@ public class MainActivity extends Activity {
                                 String think = last.getThinkingRaw();
                                 if ((content != null && content.length() > 0) ||
                                         (think != null && think.length() > 0) ||
-                                        last.getToolCalls() != null) {
+                                        last.getToolCalls() != null ||
+                                        last.getOutputImage() != null) {
                                     sendingStatus.setVisibility(View.GONE);
                                 }
                             }
@@ -1000,6 +1691,7 @@ public class MainActivity extends Activity {
         isThinkingState = false;
         isGenerating = true;
         isCancelled = false;
+        final long startMs = System.currentTimeMillis();
         final Chat targetChat = ChatManager.getInstance().getCurrentChat();
         if (targetChat == null) {
             resetUIState();
@@ -1019,11 +1711,14 @@ public class MainActivity extends Activity {
             @Override
             public void onSuccess(final GeminiImageResult result) {
                 if (!isImageGenerationCurrent(targetChatId, genId)) return;
+                final long latency = System.currentTimeMillis() - startMs;
+                StatsManager.getInstance(MainActivity.this).recordImageGenerated(
+                        config.getGeminiImageModel(), latency, true);
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
                         if (!isImageGenerationCurrent(targetChatId, genId)) return;
-                        saveGeminiImageResult(result, targetChat);
+                        saveGeminiImageResult(result, targetChat, latency);
                     }
                 });
             }
@@ -1031,6 +1726,9 @@ public class MainActivity extends Activity {
             @Override
             public void onError(final ApiError error) {
                 if (!isImageGenerationCurrent(targetChatId, genId)) return;
+                final long latency = System.currentTimeMillis() - startMs;
+                StatsManager.getInstance(MainActivity.this).recordImageGenerated(
+                        config.getGeminiImageModel(), latency, false);
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
@@ -1095,7 +1793,7 @@ public class MainActivity extends Activity {
         return false;
     }
 
-    private void saveGeminiImageResult(GeminiImageResult result, Chat targetChat) {
+    private void saveGeminiImageResult(GeminiImageResult result, Chat targetChat, long latencyMs) {
         String mimeType = result.getMimeType();
         boolean isPng = "image/png".equalsIgnoreCase(mimeType);
         String fileName = "gemini_img_" + nextImageId++ + (isPng ? ".png" : ".jpg");
@@ -1127,6 +1825,7 @@ public class MainActivity extends Activity {
         }
         Message generated = new Message(Role.ASSISTANT, description, getString(R.string.gemini_image_model_label));
         generated.setOutputImage(fileName);
+        generated.setLatencyMs(latencyMs);
         generated.setChatId(targetChat.getId());
         targetChat.getMessages().add(generated);
         ChatManager.getInstance().onMessageAdded(this, targetChat);
@@ -1166,58 +1865,15 @@ public class MainActivity extends Activity {
         input.setHint(generatingImage ? R.string.gemini_image_prompt_hint : R.string.ask_anything);
     }
 
-    private void startResponseStream(final int genId, final InputStream stream, String model, final boolean thinkingEnabled) {
-        if (genId != currentGenerationId || isCancelled) {
-            if (stream != null) {
-                try { stream.close(); } catch (IOException ignored) {}
-            }
-            return;
+    private void resetUiIdleControls() {
+        if (sendBtn != null) {
+            sendBtn.setImageResource(android.R.drawable.ic_menu_send);
+            sendBtn.setContentDescription(getString(R.string.send_message));
         }
-        this.currentStream = stream;
-        progressBar.setVisibility(View.GONE);
-        if (sendingStatus != null) {
-            sendingStatus.setVisibility(View.GONE);
-        }
-        final Message msg = new Message(Role.ASSISTANT, "", model);
-        MessageManager.getInstance().addMessage(msg);
-        ChatManager.getInstance().onMessageAdded(this);
-        adapter.notifyDataSetChanged();
-        updateEmptyState();
-        new Thread(new Runnable() {
-            public void run() {
-                try {
-                    readStream(genId, stream, msg, thinkingEnabled);
-                } catch (Exception e) {
-                    if (genId == currentGenerationId && isGenerating && !isCancelled) {
-                        final String err = e.getMessage();
-                        runOnUiThread(new Runnable() { public void run() { handleStreamError(err); } });
-                    }
-                }
-            }
-        }).start();
-    }
-
-    private void handleStreamError(String errorMsg) {
-        progressBar.setVisibility(View.GONE);
-        if (sendingStatus != null) {
-            sendingStatus.setVisibility(View.GONE);
-        }
-        Chat currentChat = ChatManager.getInstance().getCurrentChat();
-        if (currentChat != null && currentChat.getMessages() != null) {
-            List<Message> list = currentChat.getMessages();
-            for (int i = list.size() - 1; i >= 0; i--) {
-                Message m = list.get(i);
-                if (m.isSent()) {
-                    m.setAsError();
-                    break;
-                }
-            }
-        }
-        Message error = new Message(Role.ASSISTANT, errorMsg, getString(R.string.error));
-        error.setAsError();
-        MessageManager.getInstance().addMessage(error);
-        ChatManager.getInstance().onMessageAdded(this);
-        resetUIState();
+        if (input != null) input.setEnabled(true);
+        if (attachBtn != null) attachBtn.setEnabled(true);
+        if (progressBar != null) progressBar.setVisibility(View.GONE);
+        if (sendingStatus != null) sendingStatus.setVisibility(View.GONE);
     }
 
     private void resetUIState() {
@@ -1226,279 +1882,7 @@ public class MainActivity extends Activity {
         updateEmptyState();
         autoScroll = true;
         scrollToBottom();
-        sendBtn.setImageResource(android.R.drawable.ic_menu_send);
-        sendBtn.setContentDescription(getString(R.string.send_message));
-        input.setEnabled(true);
-        attachBtn.setEnabled(true);
-        progressBar.setVisibility(View.GONE);
-        if (sendingStatus != null) {
-            sendingStatus.setVisibility(View.GONE);
-        }
-    }
-
-    private void readStream(final int genId, InputStream inputStream, final Message msg, final boolean thinkingEnabled) throws IOException {
-        BufferedReader reader = new BufferedReader(new InputStreamReader(inputStream, "UTF-8"), 8192);
-        String line;
-        long lastUpdateTime = 0;
-        List<StreamToolCall> streamToolCalls = new ArrayList<StreamToolCall>();
-
-        while (genId == currentGenerationId && !isCancelled && (line = reader.readLine()) != null) {
-            if (!line.startsWith("data:")) continue;
-            String jsonData = line.substring(5).trim();
-            if ("[DONE]".equals(jsonData)) break;
-            try {
-                JSONObject jsonObj = JSON.getObject(jsonData);
-                if (!jsonObj.has("choices")) continue;
-
-                JSONArray choices = jsonObj.getArray("choices");
-                if (choices == null || choices.size() == 0) continue;
-
-                JSONObject choiceObj = choices.getObject(0);
-                if (choiceObj == null || !choiceObj.has("delta")) continue;
-
-                JSONObject delta = choiceObj.getObject("delta");
-                if (delta == null) continue;
-
-                if (delta.has("tool_calls") && !delta.isNull("tool_calls")) {
-                    JSONArray tcArr = delta.getArray("tool_calls");
-                    if (tcArr != null) {
-                        for (int i = 0; i < tcArr.size(); i++) {
-                            JSONObject tcObj = tcArr.getObject(i);
-                            if (tcObj == null) continue;
-
-                            int index = tcObj.getInt("index", 0);
-                            while (streamToolCalls.size() <= index) {
-                                streamToolCalls.add(new StreamToolCall());
-                            }
-                            StreamToolCall stc = streamToolCalls.get(index);
-                            if (tcObj.has("id") && !tcObj.isNull("id")) {
-                                stc.id = tcObj.getString("id");
-                            }
-                            if (tcObj.has("function") && !tcObj.isNull("function")) {
-                                JSONObject fnObj = tcObj.getObject("function");
-                                if (fnObj != null) {
-                                    if (fnObj.has("name") && !fnObj.isNull("name")) {
-                                        stc.name = fnObj.getString("name");
-                                    }
-                                    if (fnObj.has("arguments") && !fnObj.isNull("arguments")) {
-                                        stc.arguments.append(fnObj.getString("arguments"));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                String contentStr = OpenAiDelta.text(delta, "content");
-
-                String reasoningStr = extractJSONReasoning(delta);
-                boolean hasUpdates = false;
-
-                synchronized (bufferLock) {
-                    if (thinkingEnabled) {
-                        if (reasoningStr != null && reasoningStr.length() > 0) {
-                            thinkBuffer.append(reasoningStr);
-                            hasUpdates = true;
-                        }
-                        if (contentStr != null && contentStr.length() > 0) {
-                            processContentWithTags(contentStr);
-                            hasUpdates = true;
-                        }
-                    } else {
-                        if (contentStr != null && contentStr.length() > 0) {
-                            processContentWithTags(contentStr);
-                            hasUpdates = true;
-                        }
-                    }
-                }
-
-                long currentTime = System.currentTimeMillis();
-                long targetDelay = UPDATE_DELAY_MS;
-                int contentLength;
-                synchronized (bufferLock) {
-                    contentLength = contentBuffer.length() + thinkBuffer.length();
-                }
-                if (contentLength > 3500) {
-                    targetDelay = Math.max(UPDATE_DELAY_MS, 600);
-                } else if (contentLength > 1500) {
-                    targetDelay = Math.max(UPDATE_DELAY_MS, 400);
-                }
-
-                if (hasUpdates && (currentTime - lastUpdateTime >= targetDelay)) {
-                    lastUpdateTime = currentTime;
-                    updateStreamUI(msg, thinkingEnabled, false);
-                }
-            } catch (Exception e) {
-                Log.e("readStream", "error parsing chunk " + jsonData, e);
-            }
-        }
-        if (genId != currentGenerationId || isCancelled) return;
-
-        final List<StreamToolCall> finalToolCalls = streamToolCalls;
-        runOnUiThread(new Runnable() {
-            public void run() {
-                if (genId != currentGenerationId || isCancelled) return;
-                updateStreamUI(msg, thinkingEnabled, true);
-                if (!finalToolCalls.isEmpty()) {
-                    executeToolCalls(genId, msg, finalToolCalls);
-                } else {
-                    ChatManager.getInstance().onMessageAdded(MainActivity.this);
-                    resetUIState();
-                }
-            }
-        });
-    }
-
-    private void executeToolCalls(final int genId, final Message assistantMsg, final List<StreamToolCall> toolCalls) {
-        if (genId != currentGenerationId || isCancelled) return;
-
-        JSONArray toolCallsArray = new JSONArray();
-        final List<StreamToolCall> executableCalls = new ArrayList<StreamToolCall>();
-
-        for (int i = 0; i < toolCalls.size(); i++) {
-            StreamToolCall stc = toolCalls.get(i);
-            JSONObject tcJson = new JSONObject();
-            tcJson.put("id", stc.id);
-            tcJson.put("type", "function");
-
-            JSONObject fnJson = new JSONObject();
-            fnJson.put("name", stc.name);
-            fnJson.put("arguments", stc.arguments.toString());
-            tcJson.put("function", fnJson);
-            toolCallsArray.add(tcJson);
-
-            if ("web_search".equals(stc.name) || "web_fetch".equals(stc.name)) {
-                executableCalls.add(stc);
-            }
-        }
-
-        assistantMsg.setToolCalls(toolCallsArray);
-        assistantMsg.setSearchResultCount(0);
-
-        if (executableCalls.isEmpty()) {
-            resetUIState();
-            return;
-        }
-
-        final Chat targetChat = ChatManager.getInstance().getCurrentChat();
-
-        runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
-                if (genId != currentGenerationId || isCancelled) return;
-                adapter.notifyDataSetChanged();
-                scrollToBottom();
-            }
-        });
-
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                int totalResults = 0;
-                WebFetcher webFetcher = new WebFetcher();
-
-                for (int i = 0; i < executableCalls.size(); i++) {
-                    if (genId != currentGenerationId || isCancelled || ChatManager.getInstance().getCurrentChat() != targetChat) {
-                        return;
-                    }
-                    StreamToolCall stc = executableCalls.get(i);
-                    String callId = stc.id;
-                    String resultText;
-
-                    if ("web_search".equals(stc.name)) {
-                        SearchEngine engine = SearchManager.getInstance().getEngine(MainActivity.this);
-                        try {
-                            JSONObject args = JSON.getObject(stc.arguments.toString());
-                            String q = args.getString("query");
-                            List<SearchResult> results = engine.search(q);
-                            JSONObject responseJson = new JSONObject();
-                            responseJson.put("query", q);
-                            if (results == null || results.isEmpty()) {
-                                Log.d("SearchEngine", "No results");
-                                responseJson.put("status", "no_results");
-                                responseJson.put("results", new JSONArray());
-                            } else {
-                                totalResults += results.size();
-                                responseJson.put("status", "success");
-                                JSONArray resultsArray = new JSONArray();
-                                for (int k = 0; k < results.size(); k++) {
-                                    SearchResult res = results.get(k);
-                                    JSONObject item = new JSONObject();
-                                    item.put("title", res.getTitle());
-                                    item.put("url", res.getUrl());
-                                    item.put("snippet", res.getSnippet());
-                                    resultsArray.add(item);
-                                }
-                                responseJson.put("results", resultsArray);
-                            }
-                            resultText = responseJson.toString();
-                        } catch (Exception e) {
-                            e.printStackTrace();
-                            resultText = "{\"status\": \"error\", \"message\": \"" + e.getMessage() + "\"}";
-                        }
-                    } else if ("web_fetch".equals(stc.name)) {
-                        try {
-                            JSONObject args = JSON.getObject(stc.arguments.toString());
-                            String targetUrl = args.getString("url");
-                            resultText = "URL: " + targetUrl + "\n" + webFetcher.fetch(targetUrl);
-                            totalResults++;
-                        } catch (Exception e) {
-                            e.printStackTrace();
-                            resultText = e.getMessage();
-                        }
-                    } else {
-                        resultText = "{\"status\": \"error\", \"message\": \"Unsupported tool call\"}";
-                    }
-                    Log.i("Tool", resultText);
-                    if (genId != currentGenerationId || isCancelled || ChatManager.getInstance().getCurrentChat() != targetChat) {
-                        return;
-                    }
-                    Message toolMessage = new Message(Role.TOOL, resultText);
-                    toolMessage.setToolCallId(callId);
-                    targetChat.getMessages().add(toolMessage);
-                }
-
-                assistantMsg.setSearchResultCount(totalResults);
-
-                runOnUiThread(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (genId != currentGenerationId || isCancelled || ChatManager.getInstance().getCurrentChat() != targetChat) {
-                            return;
-                        }
-                        adapter.notifyDataSetChanged();
-                        requestAICompletion();
-                    }
-                });
-            }
-        }).start();
-    }
-
-    private void processContentWithTags(String token) {
-        int cursor = 0;
-        while (cursor < token.length()) {
-            if (isThinkingState) {
-                int endTag = token.indexOf("</think>", cursor);
-                if (endTag != -1) {
-                    thinkBuffer.append(token.substring(cursor, endTag));
-                    isThinkingState = false;
-                    cursor = endTag + 8;
-                } else {
-                    thinkBuffer.append(token.substring(cursor));
-                    break;
-                }
-            } else {
-                int startTag = token.indexOf("<think>", cursor);
-                if (startTag != -1) {
-                    contentBuffer.append(token.substring(cursor, startTag));
-                    isThinkingState = true;
-                    cursor = startTag + 7;
-                } else {
-                    contentBuffer.append(token.substring(cursor));
-                    break;
-                }
-            }
-        }
+        resetUiIdleControls();
     }
 
     private void updateStreamUI(final Message msg, final boolean thinkingEnabled, final boolean isFinal) {
@@ -1587,19 +1971,35 @@ public class MainActivity extends Activity {
     }
 
     public static Bitmap decodeSampledBitmap(Context ctx, Uri uri, int reqW, int reqH) throws IOException {
+        return decodeSampledBitmap(ctx, uri, reqW, reqH, false);
+    }
+
+    public static Bitmap decodeSampledBitmap(Context ctx, Uri uri, int reqW, int reqH, boolean lowMem) throws IOException {
         InputStream is = ctx.getContentResolver().openInputStream(uri);
         BitmapFactory.Options options = new BitmapFactory.Options();
         options.inJustDecodeBounds = true;
-        BitmapFactory.decodeStream(is, null, options);
-        is.close();
+        try {
+            BitmapFactory.decodeStream(is, null, options);
+        } finally {
+            if (is != null) {
+                try { is.close(); } catch (IOException ignored) {}
+            }
+        }
 
         options.inSampleSize = calculateInSampleSize(options, reqW, reqH);
         options.inJustDecodeBounds = false;
+        if (lowMem) {
+            options.inPreferredConfig = Bitmap.Config.RGB_565;
+        }
 
         is = ctx.getContentResolver().openInputStream(uri);
-        Bitmap bmp = BitmapFactory.decodeStream(is, null, options);
-        is.close();
-        return bmp;
+        try {
+            return BitmapFactory.decodeStream(is, null, options);
+        } finally {
+            if (is != null) {
+                try { is.close(); } catch (IOException ignored) {}
+            }
+        }
     }
 
     public static int calculateInSampleSize(BitmapFactory.Options options, int reqW, int reqH) {
@@ -1618,10 +2018,5 @@ public class MainActivity extends Activity {
             }
         }
         return inSampleSize;
-    }
-
-    private String extractJSONReasoning(JSONObject delta) {
-        String reasoning = OpenAiDelta.text(delta, "reasoning");
-        return reasoning == null ? OpenAiDelta.text(delta, "reasoning_content") : reasoning;
     }
 }

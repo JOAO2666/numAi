@@ -55,12 +55,17 @@ public class ApiClient {
                 connection.setInstanceFollowRedirects(false); // Manual redirect handling to preserve Set-Cookie
                 connection.setRequestMethod(request.getMethod());
 
-                // Never forward a provider credential to a different origin.
-                if (apiKey != null && apiKey.length() > 0 && sameOrigin(origin, url)) {
+                // Never forward a provider credential to a different origin, and avoid
+                // sending Bearer auth when a native header like x-goog-api-key is used.
+                if (request.isBearerAuth() && apiKey != null && apiKey.length() > 0 && sameOrigin(origin, url)
+                        && !hasHeaderIgnoreCase(request.getHeaders(), "x-goog-api-key")
+                        && !hasHeaderIgnoreCase(request.getHeaders(), "Authorization")) {
                     connection.setRequestProperty("Authorization", "Bearer " + apiKey);
                 }
-                connection.setRequestProperty("User-Agent", "numAi/" + BuildConfig.VERSION_NAME + " (https://github.com/gohoski/numAi)");
-                connection.setRequestProperty("Accept", "application/json");
+                connection.setRequestProperty("User-Agent", "numAi/" + BuildConfig.VERSION_NAME + " (https://github.com/JOAO2666/numAi)");
+                if (!hasHeaderIgnoreCase(request.getHeaders(), "Accept")) {
+                    connection.setRequestProperty("Accept", "application/json");
+                }
 //                connection.setRequestProperty("Connection", "close");
 
                 for (Map.Entry<String, String> entry : request.getHeaders().entrySet()) {
@@ -239,6 +244,14 @@ public class ApiClient {
         return first.getProtocol().equalsIgnoreCase(second.getProtocol()) &&
                 first.getHost().equalsIgnoreCase(second.getHost()) &&
                 firstPort == secondPort;
+    }
+
+    private static boolean hasHeaderIgnoreCase(Map<String, String> headers, String name) {
+        if (headers == null || name == null) return false;
+        for (String key : headers.keySet()) {
+            if (name.equalsIgnoreCase(key)) return true;
+        }
+        return false;
     }
 
     private static boolean isSensitiveHeader(String name) {
