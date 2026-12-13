@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="88dp"
+    android:layout_height="88dp"
+    android:layout_marginRight="6dp"
+    android:clickable="true"
+    android:focusable="true">
+
+    <ImageView
+        android:id="@+id/quick_photo_image"
+        android:layout_width="fill_parent"
+        android:layout_height="fill_parent"
+        android:background="#222A36"
+        android:contentDescription="@string/preview_attachment"
+        android:scaleType="centerCrop" />
+
+    <View
+        android:id="@+id/quick_photo_scrim"
+        android:layout_width="fill_parent"
+        android:layout_height="fill_parent"
+        android:background="#44000000"
+        android:visibility="gone" />
+
+    <View
+        android:id="@+id/quick_photo_border"
+        android:layout_width="fill_parent"
+        android:layout_height="fill_parent"
+        android:background="@drawable/quick_photo_border_selected"
+        android:visibility="gone" />
+
+    <ProgressBar
+        android:id="@+id/quick_photo_loading"
+        style="?android:attr/progressBarStyleSmall"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|left"
+        android:layout_margin="4dp"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/quick_photo_badge"
+        android:layout_width="26dp"
+        android:layout_height="26dp"
+        android:layout_gravity="top|right"
+        android:layout_margin="5dp"
+        android:background="@drawable/photo_bubble_unselected"
+        android:gravity="center"
+        android:textColor="#FFFFFF"
+        android:textSize="12sp"
+        android:textStyle="bold" />
+
+</FrameLayout>

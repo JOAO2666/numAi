@@ -33,8 +33,6 @@ public class ConfigManager {
     private static final String KEY_WEB_FETCH_ENABLED = "webFetchEnabled";
     private static final String KEY_DISABLE_TOOLS_WITH_IMAGE = "disableToolsWithImage";
     private static final String KEY_SEARCH_ENGINE = "searchEngine";
-    private static final String KEY_GEMINI_IMAGE_API_KEY = "geminiImageApiKey";
-    private static final String KEY_GEMINI_IMAGE_MODEL = "geminiImageModel";
     private static final String KEY_RESPONSE_STYLE = "responseStyle";
     private static final String KEY_WATCH_MODE = "watchMode";
     private static final String KEY_AUTO_COLLAPSE_THINKING = "autoCollapseThinking";
@@ -328,25 +326,5 @@ public class ConfigManager {
             }
         } catch (Exception ignored) {}
         return models;
-    }
-
-    /** The Gemini image key is deliberately separate from the chat provider key. */
-    public String getGeminiImageApiKey() {
-        return preferences.getString(KEY_GEMINI_IMAGE_API_KEY, "");
-    }
-
-    public void updateGeminiImageApiKey(String apiKey) {
-        preferences.edit().putString(KEY_GEMINI_IMAGE_API_KEY,
-                apiKey == null ? "" : apiKey.trim()).commit();
-    }
-
-    public String getGeminiImageModel() {
-        return preferences.getString(KEY_GEMINI_IMAGE_MODEL, "gemini-3.1-flash-image");
-    }
-
-    public void updateGeminiImageModel(String model) {
-        String safeModel = model == null ? "" : model.trim();
-        if (safeModel.length() == 0) safeModel = "gemini-3.1-flash-image";
-        preferences.edit().putString(KEY_GEMINI_IMAGE_MODEL, safeModel).commit();
     }
 }

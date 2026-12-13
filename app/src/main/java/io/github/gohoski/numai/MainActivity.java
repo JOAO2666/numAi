@@ -50,9 +50,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 
 import cc.nnproject.json.JSON;
@@ -62,8 +60,6 @@ import io.github.gohoski.numai.api.ApiCallback;
 import io.github.gohoski.numai.api.ApiError;
 import io.github.gohoski.numai.api.ApiResult;
 import io.github.gohoski.numai.api.ApiService;
-import io.github.gohoski.numai.api.GeminiImageResult;
-import io.github.gohoski.numai.api.GeminiImageService;
 import io.github.gohoski.numai.data.BackupManager;
 import io.github.gohoski.numai.data.ChatManager;
 import io.github.gohoski.numai.data.ConfigManager;
@@ -83,8 +79,8 @@ import io.github.gohoski.numai.ui.MessageAdapter;
 import io.github.gohoski.numai.ui.ModelPickerDialog;
 import io.github.gohoski.numai.ui.StatsDialog;
 import io.github.gohoski.numai.util.AttachmentQueue;
-import io.github.gohoski.numai.util.Base64;
 import io.github.gohoski.numai.util.OpenAiDelta;
+import io.github.gohoski.numai.util.QuickPhotoHelper;
 import io.github.gohoski.numai.util.SSLDisabler;
 import io.github.gohoski.numai.util.SpeechHelper;
 import io.github.gohoski.numai.util.WatchUiHelper;
@@ -95,13 +91,14 @@ public class MainActivity extends Activity {
     private static final int REQUEST_CODE_DRIVE_BACKUP = 4;
     private static final int REQUEST_CODE_DRIVE_RESTORE = 5;
     private static final int REQUEST_CODE_EXPORT_MD = 6;
+    private static final int REQUEST_CODE_PHOTO_PERMISSION = 7;
+    private static final int MAX_QUICK_PHOTOS = 30;
 
     private static final String[] STYLE_VALUES = new String[]{
             "normal", "concise", "technical", "explanatory"
     };
 
     private ApiService apiService;
-    private GeminiImageService geminiImageService;
     private ConfigManager config;
     private SpeechHelper speechHelper;
 
@@ -112,7 +109,7 @@ public class MainActivity extends Activity {
     private ImageButton sendBtn;
     private ImageButton micBtn;
     private ToggleButton thinkingToggle;
-    private ToggleButton imageToggle;
+    private View sendingStatusBar;
     private ProgressBar progressBar;
     private TextView imgCount;
     private TextView sendingStatus;
@@ -129,12 +126,29 @@ public class MainActivity extends Activity {
     private String activeChatId;
     private String activeChatGenerationId;
     private final Handler generationHandler = new Handler();
-    private final Map<String, Integer> imageGenerationIds = new HashMap<String, Integer>();
     int UPDATE_DELAY_MS = 250;
 
+    private View attachButtonBox;
     private ImageButton attachBtn;
     private FrameLayout previewWrapper;
     private LinearLayout previewContainer;
+    private View quickPhotoTray;
+    private TextView quickPhotoTitle;
+    private TextView quickPhotoClear;
+    private TextView quickPhotoGalleryBtn;
+    private TextView quickPhotoCloseBtn;
+    private FrameLayout quickPhotoBody;
+    private FrameLayout quickPhotoStripWrapper;
+    private LinearLayout quickPhotoStrip;
+    private View quickPhotoStateBox;
+    private TextView quickPhotoStateText;
+    private Button quickPhotoAllowBtn;
+    private Button quickPhotoOpenGalleryBtn;
+    private final List<QuickPhotoHelper.PhotoItem> quickPhotoItems = new ArrayList<QuickPhotoHelper.PhotoItem>();
+    private final List<View> quickPhotoTileViews = new ArrayList<View>();
+    private volatile int quickPhotoLoadGen = 0;
+    private boolean photoPermissionAutoRequested = false;
+
     private final AttachmentQueue attachmentQueue = new AttachmentQueue();
     private final Object bufferLock = new Object();
     private final StringBuilder thinkBuffer = new StringBuilder();
@@ -176,19 +190,33 @@ public class MainActivity extends Activity {
         }
 
         apiService = new ApiService(this);
-        geminiImageService = new GeminiImageService(this);
         msgList = (ListView) findViewById(R.id.messages_list);
         helloLayout = findViewById(R.id.hello_layout);
         input = (EditText) findViewById(R.id.message_input);
         sendBtn = (ImageButton) findViewById(R.id.send_button);
+        attachButtonBox = findViewById(R.id.attach_button_box);
         attachBtn = (ImageButton) findViewById(R.id.attach_button);
         micBtn = (ImageButton) findViewById(R.id.mic_button);
+        thinkingToggle = (ToggleButton) findViewById(R.id.thinking);
         activeModelChip = (TextView) findViewById(R.id.active_model_chip);
         quickNewChatBtn = (TextView) findViewById(R.id.quick_new_chat);
         quickMenuBtn = (TextView) findViewById(R.id.quick_menu_btn);
         quickPromptsWrapper = (FrameLayout) findViewById(R.id.quick_prompts_wrapper);
 
+        quickPhotoTray = findViewById(R.id.quick_photo_tray);
+        quickPhotoTitle = (TextView) findViewById(R.id.quick_photo_title);
+        quickPhotoClear = (TextView) findViewById(R.id.quick_photo_clear);
+        quickPhotoGalleryBtn = (TextView) findViewById(R.id.quick_photo_gallery_btn);
+        quickPhotoCloseBtn = (TextView) findViewById(R.id.quick_photo_close_btn);
+        quickPhotoBody = (FrameLayout) findViewById(R.id.quick_photo_body);
+        quickPhotoStripWrapper = (FrameLayout) findViewById(R.id.quick_photo_strip_wrapper);
+        quickPhotoStateBox = findViewById(R.id.quick_photo_state_box);
+        quickPhotoStateText = (TextView) findViewById(R.id.quick_photo_state_text);
+        quickPhotoAllowBtn = (Button) findViewById(R.id.quick_photo_allow_btn);
+        quickPhotoOpenGalleryBtn = (Button) findViewById(R.id.quick_photo_open_gallery_btn);
+
         setupQuickHeaderBar();
+        setupQuickPhotoTray();
         setupMiddleActionControls();
         setupQuickStarterPrompts();
         applyWatchModeUi();
@@ -211,23 +239,14 @@ public class MainActivity extends Activity {
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             }
         }
-        thinkingToggle = (ToggleButton) findViewById(R.id.thinking);
-        imageToggle = (ToggleButton) findViewById(R.id.image_generation);
+        sendingStatusBar = findViewById(R.id.sending_status_bar);
         progressBar = (ProgressBar) findViewById(R.id.waiting);
         sendingStatus = (TextView) findViewById(R.id.sending_status);
         imgCount = (TextView) findViewById(R.id.img_count);
-        imgCount.setOnClickListener(new OnClickListener() {
-            public void onClick(View view) {
-                if (attachmentQueue.hasAnyPendingOrReady()) {
-                    discardPendingImages();
-                    Toast.makeText(MainActivity.this, R.string.attachments_cleared,
-                            Toast.LENGTH_SHORT).show();
-                }
-            }
-        });
 
         sendBtn.setOnClickListener(new OnClickListener() {
             public void onClick(View v) {
+                closeQuickPhotoTray();
                 if (attachmentQueue.isSendQueued()) {
                     cancelQueuedSend();
                 } else if (isGenerating) {
@@ -240,26 +259,19 @@ public class MainActivity extends Activity {
 
         attachBtn.setOnClickListener(new OnClickListener() {
             public void onClick(View view) {
-                openImagePicker();
+                toggleQuickPhotoTray();
             }
         });
         attachBtn.setOnLongClickListener(new View.OnLongClickListener() {
             public boolean onLongClick(View view) {
                 if (!attachmentQueue.hasAnyPendingOrReady()) return false;
                 discardPendingImages();
+                refreshQuickPhotoSelectionUi();
                 Toast.makeText(MainActivity.this, R.string.attachments_cleared,
                         Toast.LENGTH_SHORT).show();
                 return true;
             }
         });
-
-        imageToggle.setOnClickListener(new OnClickListener() {
-            @Override
-            public void onClick(View view) {
-                updateImageModeUi();
-            }
-        });
-        updateImageModeUi();
 
         adapter = new MessageAdapter(this, MessageManager.getInstance().getMessages());
         msgList.setAdapter(adapter);
@@ -294,7 +306,7 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void openImagePicker() {
+    private void openSystemImagePicker() {
         Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
         intent.setType("image/*");
         // Use the raw extra name so the app can keep its API 1 compatibility.
@@ -416,7 +428,7 @@ public class MainActivity extends Activity {
                         input.requestFocus();
                     }
                     if (isPhotoPrompt && !attachmentQueue.hasAnyPendingOrReady()) {
-                        openImagePicker();
+                        openQuickPhotoTray();
                     }
                 }
             });
@@ -455,8 +467,38 @@ public class MainActivity extends Activity {
         if (actionRow != null) {
             ViewGroup.LayoutParams lp = actionRow.getLayoutParams();
             if (lp != null) {
-                lp.height = WatchUiHelper.dp(this, watch ? 40 : 46);
+                lp.height = WatchUiHelper.dp(this, watch ? 48 : 52);
                 actionRow.setLayoutParams(lp);
+            }
+        }
+        if (attachButtonBox != null) {
+            ViewGroup.LayoutParams lp = attachButtonBox.getLayoutParams();
+            if (lp != null) {
+                lp.width = WatchUiHelper.dp(this, watch ? 52 : 56);
+                attachButtonBox.setLayoutParams(lp);
+            }
+        }
+        if (sendBtn != null) {
+            ViewGroup.LayoutParams lp = sendBtn.getLayoutParams();
+            if (lp != null) {
+                lp.width = WatchUiHelper.dp(this, watch ? 58 : 64);
+                sendBtn.setLayoutParams(lp);
+            }
+        }
+        if (thinkingToggle != null) {
+            String label = getString(watch ? R.string.thinking_short : R.string.thinking);
+            thinkingToggle.setTextOn(label);
+            thinkingToggle.setTextOff(label);
+            thinkingToggle.setChecked(thinkingToggle.isChecked());
+            thinkingToggle.setTextSize(watch ? 11f : 13f);
+            int padH = WatchUiHelper.dp(this, watch ? 6 : 8);
+            thinkingToggle.setPadding(padH, 0, padH, 0);
+        }
+        if (quickPhotoBody != null) {
+            ViewGroup.LayoutParams lp = quickPhotoBody.getLayoutParams();
+            if (lp != null) {
+                lp.height = WatchUiHelper.dp(this, watch ? 88 : 100);
+                quickPhotoBody.setLayoutParams(lp);
             }
         }
         if (msgList != null) {
@@ -736,11 +778,10 @@ public class MainActivity extends Activity {
         ChatManager.getInstance().onMessageAdded(this);
         refreshMessageAdapter();
 
-        sendBtn.setImageResource(R.drawable.ic_action_stop);
-        sendBtn.setContentDescription(getString(R.string.stop_generation));
+        setSendButtonMode(true);
         input.setEnabled(false);
         attachBtn.setEnabled(false);
-        progressBar.setVisibility(View.VISIBLE);
+        setStatusBarState(true, null);
 
         requestAICompletion(thinkingToggle != null && thinkingToggle.isChecked());
     }
@@ -989,6 +1030,7 @@ public class MainActivity extends Activity {
         activeChatId = null;
         activeChatGenerationId = null;
         autoScroll = true;
+        closeQuickPhotoTray();
         discardPendingImages();
         resetUiIdleControls();
         adapter = new MessageAdapter(this, MessageManager.getInstance().getMessages());
@@ -1020,11 +1062,10 @@ public class MainActivity extends Activity {
         activeChatGenerationId = generationId;
         isGenerating = true;
         isCancelled = false;
-        sendBtn.setImageResource(R.drawable.ic_action_stop);
-        sendBtn.setContentDescription(getString(R.string.stop_generation));
+        setSendButtonMode(true);
         input.setEnabled(false);
         attachBtn.setEnabled(false);
-        progressBar.setVisibility(View.VISIBLE);
+        setStatusBarState(true, null);
         observeGeneration(current, generationId);
     }
 
@@ -1151,6 +1192,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         generationHandler.removeCallbacksAndMessages(null);
+        closeQuickPhotoTray();
         discardPendingImages();
         if (speechHelper != null) {
             speechHelper.shutdown();
@@ -1189,6 +1231,7 @@ public class MainActivity extends Activity {
             imgCount.setText("0");
             imgCount.setVisibility(View.GONE);
         }
+        refreshQuickPhotoSelectionUi();
     }
 
     private void removeAttachment(View previewItem, AttachmentQueue.Slot slot) {
@@ -1212,17 +1255,18 @@ public class MainActivity extends Activity {
             }
         }
         updateImageCountBadge();
+        refreshQuickPhotoSelectionUi();
         maybeFlushQueuedSend();
     }
 
     private void updateImageCountBadge() {
         if (imgCount == null) return;
-        int readyCount = attachmentQueue.getReadyCount();
-        if (readyCount <= 0) {
+        int totalCount = attachmentQueue.getTotalActiveCount();
+        if (totalCount <= 0) {
             imgCount.setText("0");
             imgCount.setVisibility(View.GONE);
         } else {
-            imgCount.setText(String.valueOf(readyCount));
+            imgCount.setText(String.valueOf(totalCount));
             imgCount.setVisibility(View.VISIBLE);
         }
     }
@@ -1294,9 +1338,14 @@ public class MainActivity extends Activity {
     }
 
     private void processSelectedImage(final Uri uri) {
+        processSelectedImage(uri, uri == null ? null : uri.toString());
+    }
+
+    private void processSelectedImage(final Uri uri, final String sourceKey) {
         if (uri == null) return;
         final String fileName = "img_" + (nextImageId++) + ".jpg";
-        final AttachmentQueue.Slot slot = attachmentQueue.beginLoading(fileName);
+        final AttachmentQueue.Slot slot = attachmentQueue.beginLoading(fileName, sourceKey);
+        updateImageCountBadge();
 
         final View previewItem;
         final View thumbBox;
@@ -1334,7 +1383,8 @@ public class MainActivity extends Activity {
             });
 
             previewContainer.addView(previewItem);
-            if (previewWrapper != null) {
+            if (previewWrapper != null && (quickPhotoTray == null ||
+                    quickPhotoTray.getVisibility() != View.VISIBLE)) {
                 previewWrapper.setVisibility(View.VISIBLE);
             }
         } else {
@@ -1342,8 +1392,8 @@ public class MainActivity extends Activity {
             thumbBox = null;
         }
 
-        if (attachmentQueue.isSendQueued() && sendingStatus != null) {
-            sendingStatus.setText(getString(R.string.queued_sending_images,
+        if (attachmentQueue.isSendQueued()) {
+            setStatusBarState(true, getString(R.string.queued_sending_images,
                     attachmentQueue.getLoadingCount()));
         }
 
@@ -1437,6 +1487,7 @@ public class MainActivity extends Activity {
                             }
                         } else {
                             attachmentQueue.markFailed(slot);
+                            updateImageCountBadge();
                             deleteFile(fileName);
                             if (finalThumb != null) finalThumb.recycle();
                             if (previewItem != null && previewContainer != null) {
@@ -1447,6 +1498,7 @@ public class MainActivity extends Activity {
                             }
                             Toast.makeText(MainActivity.this, R.string.space_fail, Toast.LENGTH_SHORT).show();
                         }
+                        refreshQuickPhotoSelectionUi();
                         maybeFlushQueuedSend();
                     }
                 });
@@ -1486,7 +1538,6 @@ public class MainActivity extends Activity {
             return;
         }
 
-        cancelImageGeneration(current.getId());
         currentGenerationId++;
         isCancelled = true;
         if (currentStream != null) {
@@ -1530,9 +1581,7 @@ public class MainActivity extends Activity {
         if (!attachmentQueue.isSendQueued()) return;
         int remaining = attachmentQueue.getLoadingCount();
         if (remaining > 0) {
-            if (sendingStatus != null) {
-                sendingStatus.setText(getString(R.string.queued_sending_images, remaining));
-            }
+            setStatusBarState(true, getString(R.string.queued_sending_images, remaining));
             return;
         }
         AttachmentQueue.QueuedSend pending = attachmentQueue.pollReadyToDispatch();
@@ -1542,39 +1591,31 @@ public class MainActivity extends Activity {
             Toast.makeText(this, R.string.space_fail, Toast.LENGTH_SHORT).show();
             return;
         }
-        dispatchPreparedMessage(pending.text, pending.generateImage, pending.thinking);
+        dispatchPreparedMessage(pending.text, pending.thinking);
     }
 
     private void sendMessage() {
+        closeQuickPhotoTray();
         String text = input.getText().toString().trim();
-        final boolean generateImage = imageToggle != null && imageToggle.isChecked();
         final boolean thinking = thinkingToggle != null && thinkingToggle.isChecked();
-        if (generateImage && text.length() == 0) {
-            Toast.makeText(this, R.string.gemini_image_prompt_required, Toast.LENGTH_SHORT).show();
-            return;
-        }
 
         // Claude-style async queue: allow sending while photos are still attaching
         if (attachmentQueue.getLoadingCount() > 0) {
-            attachmentQueue.armQueuedSend(text, generateImage, thinking);
+            attachmentQueue.armQueuedSend(text, thinking);
             hideKeyboard();
             input.setEnabled(false);
-            sendBtn.setImageResource(R.drawable.ic_action_stop);
-            sendBtn.setContentDescription(getString(R.string.stop_generation));
-            progressBar.setVisibility(View.VISIBLE);
-            if (sendingStatus != null) {
-                sendingStatus.setText(getString(R.string.queued_sending_images,
-                        attachmentQueue.getLoadingCount()));
-                sendingStatus.setVisibility(View.VISIBLE);
-            }
+            setSendButtonMode(true);
+            setStatusBarState(true, getString(R.string.queued_sending_images,
+                    attachmentQueue.getLoadingCount()));
             return;
         }
 
         if (text.length() == 0 && attachmentQueue.getReadyCount() == 0) return;
-        dispatchPreparedMessage(text, generateImage, thinking);
+        dispatchPreparedMessage(text, thinking);
     }
 
-    private void dispatchPreparedMessage(String text, boolean generateImage, boolean thinking) {
+    private void dispatchPreparedMessage(String text, boolean thinking) {
+        closeQuickPhotoTray();
         if (isGenerating) {
             stopGeneration();
         }
@@ -1586,16 +1627,11 @@ public class MainActivity extends Activity {
         MessageManager.getInstance().addMessage(userMessage);
         ChatManager.getInstance().onMessageAdded(this);
         input.setText("");
-        sendBtn.setImageResource(R.drawable.ic_action_stop);
-        sendBtn.setContentDescription(getString(R.string.stop_generation));
+        setSendButtonMode(true);
         input.setEnabled(false);
         attachBtn.setEnabled(false);
-        progressBar.setVisibility(View.VISIBLE);
-        if (sendingStatus != null) {
-            sendingStatus.setText(selectedImages.isEmpty() ?
-                    R.string.sending_message : R.string.sending_images);
-            sendingStatus.setVisibility(View.VISIBLE);
-        }
+        setStatusBarState(true, getString(selectedImages.isEmpty() ?
+                R.string.sending_message : R.string.sending_images));
         updateImageCountBadge();
         if (previewContainer != null) {
             previewContainer.removeAllViews();
@@ -1606,11 +1642,7 @@ public class MainActivity extends Activity {
         adapter.notifyDataSetChanged();
         updateEmptyState();
         scrollToBottom();
-        if (generateImage) {
-            requestGeminiImage(text, selectedImages);
-        } else {
-            requestAICompletion(thinking);
-        }
+        requestAICompletion(thinking);
     }
 
     private void requestAICompletion(boolean thinkingEnabled) {
@@ -1687,86 +1719,6 @@ public class MainActivity extends Activity {
         }, UPDATE_DELAY_MS);
     }
 
-    private void requestGeminiImage(final String prompt, final List<String> selectedImages) {
-        isThinkingState = false;
-        isGenerating = true;
-        isCancelled = false;
-        final long startMs = System.currentTimeMillis();
-        final Chat targetChat = ChatManager.getInstance().getCurrentChat();
-        if (targetChat == null) {
-            resetUIState();
-            return;
-        }
-        final String targetChatId = targetChat.getId();
-        final int genId = nextImageGenerationId(targetChatId);
-        final List<Message> messages = targetChat.getMessages();
-        if (messages != null && !messages.isEmpty()) {
-            Message userMessage = messages.get(messages.size() - 1);
-            userMessage.setChatId(targetChatId);
-            userMessage.setGenerationId("gemini_img_" + genId);
-            ChatManager.getInstance().onMessageAdded(this, targetChat);
-        }
-
-        geminiImageService.generate(prompt, selectedImages, new ApiCallback<GeminiImageResult>() {
-            @Override
-            public void onSuccess(final GeminiImageResult result) {
-                if (!isImageGenerationCurrent(targetChatId, genId)) return;
-                final long latency = System.currentTimeMillis() - startMs;
-                StatsManager.getInstance(MainActivity.this).recordImageGenerated(
-                        config.getGeminiImageModel(), latency, true);
-                runOnUiThread(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (!isImageGenerationCurrent(targetChatId, genId)) return;
-                        saveGeminiImageResult(result, targetChat, latency);
-                    }
-                });
-            }
-
-            @Override
-            public void onError(final ApiError error) {
-                if (!isImageGenerationCurrent(targetChatId, genId)) return;
-                final long latency = System.currentTimeMillis() - startMs;
-                StatsManager.getInstance(MainActivity.this).recordImageGenerated(
-                        config.getGeminiImageModel(), latency, false);
-                runOnUiThread(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (!isImageGenerationCurrent(targetChatId, genId)) return;
-                        handleGenerationError(error.getMessage(), targetChat);
-                    }
-                });
-            }
-        });
-    }
-
-    private synchronized int nextImageGenerationId(String chatId) {
-        Integer current = imageGenerationIds.get(chatId);
-        int next = current == null ? 1 : current.intValue() + 1;
-        imageGenerationIds.put(chatId, Integer.valueOf(next));
-        return next;
-    }
-
-    private synchronized boolean isImageGenerationCurrent(String chatId, int generationId) {
-        Integer current = imageGenerationIds.get(chatId);
-        return current != null && current.intValue() == generationId;
-    }
-
-    private synchronized void cancelImageGeneration(String chatId) {
-        if (chatId != null) nextImageGenerationId(chatId);
-    }
-
-    public synchronized boolean isImageGenerationActive(String chatId, String generationId) {
-        if (chatId == null || generationId == null) return false;
-        if (!generationId.startsWith("gemini_img_")) return false;
-        try {
-            int id = Integer.parseInt(generationId.substring("gemini_img_".length()));
-            return isImageGenerationCurrent(chatId, id) && isGenerating;
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
     public boolean isMessageSending(Message message) {
         if (message == null) return false;
         if (!isGenerating) return false;
@@ -1775,9 +1727,6 @@ public class MainActivity extends Activity {
         if (chatId != null && genId != null) {
             if (ChatProcessingService.isGenerationActive(chatId, genId)) {
                 return true;
-            }
-            if (genId.startsWith("gemini_img_")) {
-                return isImageGenerationActive(chatId, genId);
             }
         }
         Chat current = ChatManager.getInstance().getCurrentChat();
@@ -1793,87 +1742,327 @@ public class MainActivity extends Activity {
         return false;
     }
 
-    private void saveGeminiImageResult(GeminiImageResult result, Chat targetChat, long latencyMs) {
-        String mimeType = result.getMimeType();
-        boolean isPng = "image/png".equalsIgnoreCase(mimeType);
-        String fileName = "gemini_img_" + nextImageId++ + (isPng ? ".png" : ".jpg");
-        FileOutputStream fos = null;
-        boolean saved = false;
-        try {
-            byte[] bytes = Base64.decode(result.getImageData());
-            fos = openFileOutput(fileName, Context.MODE_PRIVATE);
-            fos.write(bytes);
-            fos.flush();
-            saved = bytes.length > 0;
-        } catch (Exception e) {
-            Log.e("GeminiImage", "Could not save generated image", e);
-        } finally {
-            if (fos != null) {
-                try { fos.close(); } catch (IOException ignored) {}
-            }
-        }
-
-        if (!saved) {
-            deleteFile(fileName);
-            handleGenerationError(getString(R.string.gemini_image_save_failed), targetChat);
-            return;
-        }
-
-        String description = result.getText();
-        if (description == null || description.trim().length() == 0) {
-            description = getString(R.string.gemini_image_done);
-        }
-        Message generated = new Message(Role.ASSISTANT, description, getString(R.string.gemini_image_model_label));
-        generated.setOutputImage(fileName);
-        generated.setLatencyMs(latencyMs);
-        generated.setChatId(targetChat.getId());
-        targetChat.getMessages().add(generated);
-        ChatManager.getInstance().onMessageAdded(this, targetChat);
-        if (ChatManager.getInstance().getCurrentChat() == targetChat) resetUIState();
+    private void setSendButtonMode(boolean stopMode) {
+        if (sendBtn == null) return;
+        sendBtn.setImageResource(stopMode ? R.drawable.ic_action_stop : android.R.drawable.ic_menu_send);
+        sendBtn.setBackgroundResource(stopMode ? R.drawable.watch_stop_btn_bg : R.drawable.watch_send_btn_bg);
+        sendBtn.setContentDescription(getString(stopMode ? R.string.stop_generation : R.string.send_message));
     }
 
-    private void handleGenerationError(String message, Chat targetChat) {
-        if (targetChat != null && targetChat.getMessages() != null) {
-            List<Message> list = targetChat.getMessages();
-            for (int i = list.size() - 1; i >= 0; i--) {
-                Message m = list.get(i);
-                if (m.isSent()) {
-                    m.setAsError();
-                    break;
+    private void setStatusBarState(boolean showProgress, String statusText) {
+        if (progressBar != null) {
+            progressBar.setVisibility(showProgress ? View.VISIBLE : View.GONE);
+        }
+        boolean hasText = statusText != null && statusText.length() > 0;
+        if (sendingStatus != null) {
+            sendingStatus.setText(hasText ? statusText : "");
+            sendingStatus.setVisibility(hasText ? View.VISIBLE : View.GONE);
+        }
+        if (sendingStatusBar != null) {
+            sendingStatusBar.setVisibility((showProgress || hasText) ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private void setupQuickPhotoTray() {
+        if (quickPhotoStripWrapper != null) {
+            quickPhotoStrip = new LinearLayout(this);
+            quickPhotoStrip.setOrientation(LinearLayout.HORIZONTAL);
+            quickPhotoStrip.setGravity(Gravity.CENTER_VERTICAL);
+            if (Integer.parseInt(Build.VERSION.SDK) >= 3) {
+                android.widget.HorizontalScrollView hsv = new android.widget.HorizontalScrollView(this);
+                hsv.setLayoutParams(new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.FILL_PARENT, ViewGroup.LayoutParams.FILL_PARENT));
+                hsv.setHorizontalScrollBarEnabled(false);
+                hsv.addView(quickPhotoStrip, new ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.FILL_PARENT));
+                quickPhotoStripWrapper.addView(hsv);
+            } else {
+                quickPhotoStripWrapper.addView(quickPhotoStrip, new ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.FILL_PARENT));
+            }
+        }
+        if (quickPhotoCloseBtn != null) {
+            quickPhotoCloseBtn.setOnClickListener(new OnClickListener() {
+                public void onClick(View v) {
+                    closeQuickPhotoTray();
+                }
+            });
+        }
+        if (quickPhotoGalleryBtn != null) {
+            quickPhotoGalleryBtn.setOnClickListener(new OnClickListener() {
+                public void onClick(View v) {
+                    closeQuickPhotoTray();
+                    openSystemImagePicker();
+                }
+            });
+        }
+        if (quickPhotoOpenGalleryBtn != null) {
+            quickPhotoOpenGalleryBtn.setOnClickListener(new OnClickListener() {
+                public void onClick(View v) {
+                    closeQuickPhotoTray();
+                    openSystemImagePicker();
+                }
+            });
+        }
+        if (quickPhotoClear != null) {
+            quickPhotoClear.setOnClickListener(new OnClickListener() {
+                public void onClick(View v) {
+                    discardPendingImages();
+                    refreshQuickPhotoSelectionUi();
+                }
+            });
+        }
+        if (quickPhotoAllowBtn != null) {
+            quickPhotoAllowBtn.setOnClickListener(new OnClickListener() {
+                public void onClick(View v) {
+                    if (!QuickPhotoHelper.requestPhotoPermission(
+                            MainActivity.this, REQUEST_CODE_PHOTO_PERMISSION)) {
+                        closeQuickPhotoTray();
+                        openSystemImagePicker();
+                    }
+                }
+            });
+        }
+    }
+
+    private void toggleQuickPhotoTray() {
+        if (quickPhotoTray != null && quickPhotoTray.getVisibility() == View.VISIBLE) {
+            closeQuickPhotoTray();
+        } else {
+            openQuickPhotoTray();
+        }
+    }
+
+    private void openQuickPhotoTray() {
+        if (quickPhotoTray == null) {
+            openSystemImagePicker();
+            return;
+        }
+        hideKeyboard();
+        if (previewWrapper != null) {
+            previewWrapper.setVisibility(View.GONE);
+        }
+        quickPhotoTray.setVisibility(View.VISIBLE);
+        if (!QuickPhotoHelper.hasPhotoPermission(this)) {
+            showQuickPhotoState(getString(R.string.quick_photos_permission_needed),
+                    Integer.parseInt(Build.VERSION.SDK) >= 23);
+            if (!photoPermissionAutoRequested) {
+                photoPermissionAutoRequested = true;
+                QuickPhotoHelper.requestPhotoPermission(this, REQUEST_CODE_PHOTO_PERMISSION);
+            }
+            refreshQuickPhotoSelectionUi();
+            return;
+        }
+        loadQuickPhotosIntoTray();
+    }
+
+    private void closeQuickPhotoTray() {
+        quickPhotoLoadGen++;
+        recycleQuickPhotoTrayBitmaps();
+        if (quickPhotoTray != null) {
+            quickPhotoTray.setVisibility(View.GONE);
+        }
+        if (previewWrapper != null) {
+            boolean hasThumbs = previewContainer != null && previewContainer.getChildCount() > 0;
+            previewWrapper.setVisibility(hasThumbs ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private void recycleQuickPhotoTrayBitmaps() {
+        for (int i = 0; i < quickPhotoTileViews.size(); i++) {
+            View tile = quickPhotoTileViews.get(i);
+            if (tile == null) continue;
+            ImageView iv = (ImageView) tile.findViewById(R.id.quick_photo_image);
+            if (iv != null) {
+                Object tag = iv.getTag();
+                iv.setTag(null);
+                iv.setImageDrawable(null);
+                if (tag instanceof Bitmap) {
+                    Bitmap b = (Bitmap) tag;
+                    if (!b.isRecycled()) b.recycle();
                 }
             }
         }
-        Message error = new Message(Role.ASSISTANT, message, getString(R.string.error));
-        error.setAsError();
-        error.setChatId(targetChat.getId());
-        targetChat.getMessages().add(error);
-        ChatManager.getInstance().onMessageAdded(this, targetChat);
-        if (ChatManager.getInstance().getCurrentChat() == targetChat) {
-            resetUIState();
-            adapter.notifyDataSetChanged();
-            updateEmptyState();
+        quickPhotoTileViews.clear();
+        quickPhotoItems.clear();
+        if (quickPhotoStrip != null) {
+            quickPhotoStrip.removeAllViews();
         }
     }
 
-    private void updateImageModeUi() {
-        if (imageToggle == null || thinkingToggle == null || input == null) return;
-        boolean generatingImage = imageToggle.isChecked();
-        if (generatingImage) {
-            thinkingToggle.setChecked(false);
+    private void showQuickPhotoState(String message, boolean showAllowBtn) {
+        if (quickPhotoStripWrapper != null) {
+            quickPhotoStripWrapper.setVisibility(View.GONE);
         }
-        thinkingToggle.setEnabled(!generatingImage);
-        input.setHint(generatingImage ? R.string.gemini_image_prompt_hint : R.string.ask_anything);
+        if (quickPhotoStateBox != null) {
+            quickPhotoStateBox.setVisibility(View.VISIBLE);
+        }
+        if (quickPhotoStateText != null) {
+            quickPhotoStateText.setText(message == null ? "" : message);
+        }
+        if (quickPhotoAllowBtn != null) {
+            quickPhotoAllowBtn.setVisibility(showAllowBtn ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private void loadQuickPhotosIntoTray() {
+        final int gen = ++quickPhotoLoadGen;
+        recycleQuickPhotoTrayBitmaps();
+        showQuickPhotoState(getString(R.string.quick_photos_loading), false);
+        refreshQuickPhotoSelectionUi();
+
+        final Context appCtx = getApplicationContext();
+        final boolean watch = config != null && WatchUiHelper.isWatchMode(this, config.getWatchMode());
+        final int tileSizePx = WatchUiHelper.dp(this, watch ? 82 : 94);
+        final int tileMarginPx = WatchUiHelper.dp(this, 6);
+
+        new Thread(new Runnable() {
+            public void run() {
+                final List<QuickPhotoHelper.PhotoItem> loaded =
+                        QuickPhotoHelper.queryRecentPhotos(appCtx, MAX_QUICK_PHOTOS);
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (isFinishing() || gen != quickPhotoLoadGen || quickPhotoTray == null ||
+                                quickPhotoTray.getVisibility() != View.VISIBLE) {
+                            return;
+                        }
+                        if (loaded.isEmpty()) {
+                            showQuickPhotoState(getString(R.string.quick_photos_empty), false);
+                            refreshQuickPhotoSelectionUi();
+                            return;
+                        }
+                        if (quickPhotoStateBox != null) quickPhotoStateBox.setVisibility(View.GONE);
+                        if (quickPhotoStripWrapper != null) quickPhotoStripWrapper.setVisibility(View.VISIBLE);
+
+                        for (int i = 0; i < loaded.size(); i++) {
+                            final QuickPhotoHelper.PhotoItem item = loaded.get(i);
+                            View tile = getLayoutInflater().inflate(
+                                    R.layout.item_quick_photo, quickPhotoStrip, false);
+                            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(tileSizePx, tileSizePx);
+                            lp.setMargins(0, 0, tileMarginPx, 0);
+                            tile.setLayoutParams(lp);
+                            tile.setOnClickListener(new OnClickListener() {
+                                public void onClick(View v) {
+                                    toggleQuickPhotoSelection(item);
+                                }
+                            });
+                            quickPhotoItems.add(item);
+                            quickPhotoTileViews.add(tile);
+                            if (quickPhotoStrip != null) {
+                                quickPhotoStrip.addView(tile);
+                            }
+                        }
+                        refreshQuickPhotoSelectionUi();
+                    }
+                });
+
+                for (int i = 0; i < loaded.size(); i++) {
+                    if (isFinishing() || gen != quickPhotoLoadGen) break;
+                    final int idx = i;
+                    final Bitmap thumb = QuickPhotoHelper.loadThumbnail(appCtx, loaded.get(i), tileSizePx);
+                    if (thumb == null) continue;
+                    runOnUiThread(new Runnable() {
+                        public void run() {
+                            if (isFinishing() || gen != quickPhotoLoadGen ||
+                                    quickPhotoTray == null || quickPhotoTray.getVisibility() != View.VISIBLE ||
+                                    idx >= quickPhotoTileViews.size()) {
+                                if (!thumb.isRecycled()) thumb.recycle();
+                                return;
+                            }
+                            View tile = quickPhotoTileViews.get(idx);
+                            if (tile == null) {
+                                if (!thumb.isRecycled()) thumb.recycle();
+                                return;
+                            }
+                            ImageView iv = (ImageView) tile.findViewById(R.id.quick_photo_image);
+                            if (iv != null) {
+                                iv.setImageBitmap(thumb);
+                                iv.setTag(thumb);
+                            } else if (!thumb.isRecycled()) {
+                                thumb.recycle();
+                            }
+                        }
+                    });
+                }
+            }
+        }).start();
+    }
+
+    private void toggleQuickPhotoSelection(QuickPhotoHelper.PhotoItem item) {
+        if (item == null || item.uri == null) return;
+        AttachmentQueue.Slot existing = attachmentQueue.findSlotBySourceKey(item.uriKey);
+        if (existing != null) {
+            View previewChild = null;
+            if (previewContainer != null) {
+                for (int i = 0; i < previewContainer.getChildCount(); i++) {
+                    View child = previewContainer.getChildAt(i);
+                    if (child != null && child.getTag() == existing) {
+                        previewChild = child;
+                        break;
+                    }
+                }
+            }
+            removeAttachment(previewChild, existing);
+        } else {
+            processSelectedImage(item.uri, item.uriKey);
+        }
+        refreshQuickPhotoSelectionUi();
+    }
+
+    private void refreshQuickPhotoSelectionUi() {
+        if (quickPhotoTray == null) return;
+        int totalSelected = attachmentQueue.getTotalActiveCount();
+        if (quickPhotoTitle != null) {
+            quickPhotoTitle.setText(totalSelected > 0 ?
+                    getString(R.string.quick_photos_selected, totalSelected) :
+                    getString(R.string.quick_photos_title));
+        }
+        if (quickPhotoClear != null) {
+            quickPhotoClear.setVisibility(totalSelected > 0 ? View.VISIBLE : View.GONE);
+        }
+        int count = Math.min(quickPhotoItems.size(), quickPhotoTileViews.size());
+        for (int i = 0; i < count; i++) {
+            QuickPhotoHelper.PhotoItem item = quickPhotoItems.get(i);
+            View tile = quickPhotoTileViews.get(i);
+            if (item == null || tile == null) continue;
+            int order = attachmentQueue.getSelectionOrder(item.uriKey);
+            boolean loadingNow = attachmentQueue.isSourceLoading(item.uriKey);
+            boolean selected = order > 0;
+
+            View scrim = tile.findViewById(R.id.quick_photo_scrim);
+            View border = tile.findViewById(R.id.quick_photo_border);
+            ProgressBar loading = (ProgressBar) tile.findViewById(R.id.quick_photo_loading);
+            TextView badge = (TextView) tile.findViewById(R.id.quick_photo_badge);
+
+            if (scrim != null) scrim.setVisibility(selected ? View.VISIBLE : View.GONE);
+            if (border != null) border.setVisibility(selected ? View.VISIBLE : View.GONE);
+            if (loading != null) loading.setVisibility(loadingNow ? View.VISIBLE : View.GONE);
+            if (badge != null) {
+                badge.setText(selected ? String.valueOf(order) : "");
+                badge.setBackgroundResource(selected ?
+                        R.drawable.photo_bubble_selected : R.drawable.photo_bubble_unselected);
+            }
+        }
+    }
+
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        if (requestCode == REQUEST_CODE_PHOTO_PERMISSION) {
+            if (QuickPhotoHelper.hasPhotoPermission(this)) {
+                if (quickPhotoTray != null && quickPhotoTray.getVisibility() == View.VISIBLE) {
+                    loadQuickPhotosIntoTray();
+                }
+            } else if (quickPhotoTray != null && quickPhotoTray.getVisibility() == View.VISIBLE) {
+                showQuickPhotoState(getString(R.string.quick_photos_permission_needed),
+                        Integer.parseInt(Build.VERSION.SDK) >= 23);
+            }
+        }
     }
 
     private void resetUiIdleControls() {
-        if (sendBtn != null) {
-            sendBtn.setImageResource(android.R.drawable.ic_menu_send);
-            sendBtn.setContentDescription(getString(R.string.send_message));
-        }
+        setSendButtonMode(false);
         if (input != null) input.setEnabled(true);
         if (attachBtn != null) attachBtn.setEnabled(true);
-        if (progressBar != null) progressBar.setVisibility(View.GONE);
-        if (sendingStatus != null) sendingStatus.setVisibility(View.GONE);
+        setStatusBarState(false, null);
     }
 
     private void resetUIState() {

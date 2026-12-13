@@ -32,7 +32,6 @@ import io.github.gohoski.numai.api.ApiCallback;
 import io.github.gohoski.numai.api.ApiError;
 import io.github.gohoski.numai.api.ApiManager;
 import io.github.gohoski.numai.api.ApiService;
-import io.github.gohoski.numai.api.GeminiImageService;
 import io.github.gohoski.numai.data.BackupManager;
 import io.github.gohoski.numai.data.ConfigManager;
 import io.github.gohoski.numai.model.Config;
@@ -74,8 +73,8 @@ public class SettingsActivity extends Activity {
     final ModelLoadCoordinator modelLoadCoordinator = new ModelLoadCoordinator();
     CheckBox shrinkThink, webSearch, webFetch, disableToolsImg, autoCollapseThinking;
     String systemPrompt;
-    EditText updateDelay, geminiImageKey, geminiImageModel;
-    Button fetchGeminiImageModels, pasteKeyBtn, testConnectionBtn;
+    EditText updateDelay;
+    Button pasteKeyBtn, testConnectionBtn;
     Button backupDriveExportBtn, backupDriveImportBtn, openStatsBtn;
     McpConfigManager mcpConfig;
     McpAuthManager mcpAuth;
@@ -206,18 +205,6 @@ public class SettingsActivity extends Activity {
         updateDelay = (EditText) findViewById(R.id.update_delay);
         updateDelay.setText(conf.getUpdateDelay() + "");
 
-        geminiImageKey = (EditText) findViewById(R.id.gemini_image_api_key);
-        geminiImageKey.setText(config.getGeminiImageApiKey());
-        geminiImageModel = (EditText) findViewById(R.id.gemini_image_model);
-        geminiImageModel.setText(config.getGeminiImageModel());
-        fetchGeminiImageModels = (Button) findViewById(R.id.fetch_gemini_image_models);
-        fetchGeminiImageModels.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View view) {
-                fetchGeminiImageModels();
-            }
-        });
-
         setupMcp();
 
         // Restore saved instance state on rotation
@@ -230,12 +217,6 @@ public class SettingsActivity extends Activity {
             }
             if (savedInstanceState.containsKey("update_delay") && updateDelay != null) {
                 updateDelay.setText(savedInstanceState.getString("update_delay"));
-            }
-            if (savedInstanceState.containsKey("gemini_image_key") && geminiImageKey != null) {
-                geminiImageKey.setText(savedInstanceState.getString("gemini_image_key"));
-            }
-            if (savedInstanceState.containsKey("gemini_image_model") && geminiImageModel != null) {
-                geminiImageModel.setText(savedInstanceState.getString("gemini_image_model"));
             }
             if (savedInstanceState.containsKey("mcp_endpoint") && mcpEndpoint != null) {
                 mcpEndpoint.setText(savedInstanceState.getString("mcp_endpoint"));
@@ -297,7 +278,6 @@ public class SettingsActivity extends Activity {
             public void onClick(View view) {
                 final int selectedUpdateDelay = readUpdateDelay();
                 if (selectedUpdateDelay < 0) return;
-                saveGeminiImageSettings();
                 if (!saveMcpSettings()) return;
                 final String urlByName = ApiManager.normalizeUrl(
                         ApiManager.getUrlByName(apiSpinner.getSelectedItem().toString()));
@@ -774,12 +754,6 @@ public class SettingsActivity extends Activity {
         if (updateDelay != null) {
             outState.putString("update_delay", updateDelay.getText().toString());
         }
-        if (geminiImageKey != null) {
-            outState.putString("gemini_image_key", geminiImageKey.getText().toString());
-        }
-        if (geminiImageModel != null) {
-            outState.putString("gemini_image_model", geminiImageModel.getText().toString());
-        }
         if (mcpEndpoint != null) {
             outState.putString("mcp_endpoint", mcpEndpoint.getText().toString());
         }
@@ -1041,15 +1015,6 @@ public class SettingsActivity extends Activity {
         return -1;
     }
 
-    private void saveGeminiImageSettings() {
-        if (geminiImageKey != null) {
-            config.updateGeminiImageApiKey(geminiImageKey.getText().toString());
-        }
-        if (geminiImageModel != null) {
-            config.updateGeminiImageModel(geminiImageModel.getText().toString());
-        }
-    }
-
     private int readUpdateDelay() {
         try {
             int value = Integer.parseInt(updateDelay.getText().toString().trim());
@@ -1061,41 +1026,6 @@ public class SettingsActivity extends Activity {
             updateDelay.requestFocus();
             return -1;
         }
-    }
-
-    private void fetchGeminiImageModels() {
-        // Save the text currently on screen so a newly pasted key can be used immediately.
-        saveGeminiImageSettings();
-        final Loading loading = new Loading(context);
-        GeminiImageService gemini = new GeminiImageService(context);
-        gemini.getAvailableImageModels(new ApiCallback<ArrayList<String>>() {
-            @Override
-            public void onSuccess(final ArrayList<String> models) {
-                loading.dismiss();
-                if (models == null || models.isEmpty()) {
-                    Toast.makeText(context, R.string.gemini_image_models_empty, Toast.LENGTH_LONG).show();
-                    return;
-                }
-                final String[] modelNames = models.toArray(new String[models.size()]);
-                new AlertDialog.Builder(context)
-                        .setTitle(R.string.choose_gemini_image_model)
-                        .setItems(modelNames, new DialogInterface.OnClickListener() {
-                            @Override
-                            public void onClick(DialogInterface dialog, int which) {
-                                if (which >= 0 && which < modelNames.length) {
-                                    geminiImageModel.setText(modelNames[which]);
-                                }
-                            }
-                        })
-                        .show();
-            }
-
-            @Override
-            public void onError(ApiError error) {
-                loading.dismiss();
-                Toast.makeText(context, error.getMessage(), Toast.LENGTH_LONG).show();
-            }
-        });
     }
 
     private void loadModels(final Spinner spinner) {

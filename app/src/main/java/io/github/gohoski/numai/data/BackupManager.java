@@ -160,7 +160,6 @@ public final class BackupManager {
         settings.put("responseStyle", conf.getResponseStyle());
         settings.put("watchMode", conf.getWatchMode());
         settings.put("autoCollapseThinking", conf.isAutoCollapseThinking());
-        settings.put("geminiImageModel", cm.getGeminiImageModel());
 
         JSONObject stats = StatsManager.getInstance(context).toJSONObject();
         return buildBackupJson(chats, settings, stats, BuildConfig.VERSION_NAME);
@@ -193,10 +192,6 @@ public final class BackupManager {
                 if (eng != null && eng.length() > 0) conf.setSearchEngine(eng);
             }
             cm.setConfig(conf);
-            if (s.has("geminiImageModel")) {
-                String imgModel = s.getNullableString("geminiImageModel");
-                if (imgModel != null && imgModel.length() > 0) cm.updateGeminiImageModel(imgModel);
-            }
         }
         if (payload.stats != null) {
             StatsManager.getInstance(context).mergeFromJSONObject(payload.stats);

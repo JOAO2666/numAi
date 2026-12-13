@@ -4,31 +4,32 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Pure-Java manager for asynchronous image attachment loading and
- * Claude-style queued sending while photos finish compressing.
+ * Pure-Java manager for asynchronous image attachment loading,
+ * DeepSeek-style source URI selection ordering, and Claude-style
+ * queued sending while photos finish compressing.
  */
 public class AttachmentQueue {
     public static final class Slot {
         public final int id;
         public final String fileName;
+        public final String sourceKey;
         public boolean finished;
         public boolean failed;
         public boolean cancelled;
 
-        Slot(int id, String fileName) {
+        Slot(int id, String fileName, String sourceKey) {
             this.id = id;
             this.fileName = fileName;
+            this.sourceKey = sourceKey;
         }
     }
 
     public static final class QueuedSend {
         public final String text;
-        public final boolean generateImage;
         public final boolean thinking;
 
-        QueuedSend(String text, boolean generateImage, boolean thinking) {
+        QueuedSend(String text, boolean thinking) {
             this.text = text == null ? "" : text;
-            this.generateImage = generateImage;
             this.thinking = thinking;
         }
     }
@@ -38,7 +39,11 @@ public class AttachmentQueue {
     private QueuedSend queuedSend;
 
     public synchronized Slot beginLoading(String fileName) {
-        Slot slot = new Slot(nextSlotId++, fileName);
+        return beginLoading(fileName, null);
+    }
+
+    public synchronized Slot beginLoading(String fileName, String sourceKey) {
+        Slot slot = new Slot(nextSlotId++, fileName, sourceKey);
         slots.add(slot);
         return slot;
     }
@@ -61,6 +66,48 @@ public class AttachmentQueue {
         slot.cancelled = true;
         slot.finished = true;
         slots.remove(slot);
+    }
+
+    public synchronized Slot findSlotBySourceKey(String sourceKey) {
+        if (sourceKey == null || sourceKey.length() == 0) return null;
+        for (int i = 0; i < slots.size(); i++) {
+            Slot s = slots.get(i);
+            if (s != null && !s.cancelled && !s.failed && sourceKey.equals(s.sourceKey)) {
+                return s;
+            }
+        }
+        return null;
+    }
+
+    public synchronized int getSelectionOrder(String sourceKey) {
+        if (sourceKey == null || sourceKey.length() == 0) return 0;
+        int order = 0;
+        for (int i = 0; i < slots.size(); i++) {
+            Slot s = slots.get(i);
+            if (s != null && !s.cancelled && !s.failed) {
+                order++;
+                if (sourceKey.equals(s.sourceKey)) {
+                    return order;
+                }
+            }
+        }
+        return 0;
+    }
+
+    public synchronized boolean isSourceLoading(String sourceKey) {
+        Slot s = findSlotBySourceKey(sourceKey);
+        return s != null && !s.finished;
+    }
+
+    public synchronized int getTotalActiveCount() {
+        int count = 0;
+        for (int i = 0; i < slots.size(); i++) {
+            Slot s = slots.get(i);
+            if (s != null && !s.cancelled && !s.failed) {
+                count++;
+            }
+        }
+        return count;
     }
 
     public synchronized int getLoadingCount() {
@@ -100,8 +147,8 @@ public class AttachmentQueue {
         return !slots.isEmpty();
     }
 
-    public synchronized void armQueuedSend(String text, boolean generateImage, boolean thinking) {
-        this.queuedSend = new QueuedSend(text, generateImage, thinking);
+    public synchronized void armQueuedSend(String text, boolean thinking) {
+        this.queuedSend = new QueuedSend(text, thinking);
     }
 
     public synchronized QueuedSend cancelQueuedSend() {

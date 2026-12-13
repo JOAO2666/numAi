@@ -13,15 +13,21 @@ import static org.junit.Assert.assertTrue;
 public class AttachmentQueueTest {
     @Test public void queuesSendWhilePhotosLoadAndFlushesWhenLastCompletes() {
         AttachmentQueue queue = new AttachmentQueue();
-        AttachmentQueue.Slot s1 = queue.beginLoading("img_1.jpg");
-        AttachmentQueue.Slot s2 = queue.beginLoading("img_2.jpg");
+        AttachmentQueue.Slot s1 = queue.beginLoading("img_1.jpg", "content://media/1");
+        AttachmentQueue.Slot s2 = queue.beginLoading("img_2.jpg", "content://media/2");
 
         assertEquals(2, queue.getLoadingCount());
-        queue.armQueuedSend("Analyze these", false, true);
+        assertEquals(2, queue.getTotalActiveCount());
+        assertTrue(queue.isSourceLoading("content://media/1"));
+        assertEquals(1, queue.getSelectionOrder("content://media/1"));
+        assertEquals(2, queue.getSelectionOrder("content://media/2"));
+
+        queue.armQueuedSend("Analyze these", true);
         assertTrue(queue.isSendQueued());
         assertNull(queue.pollReadyToDispatch());
 
         queue.markReady(s1);
+        assertFalse(queue.isSourceLoading("content://media/1"));
         assertEquals(1, queue.getLoadingCount());
         assertNull(queue.pollReadyToDispatch());
 
@@ -39,29 +45,39 @@ public class AttachmentQueueTest {
         assertEquals("img_2.jpg", files.get(1));
     }
 
-    @Test public void cancellingSlowPhotoUnblocksQueuedSend() {
+    @Test public void cancellingSlowPhotoUnblocksQueuedSendAndRenumbers() {
         AttachmentQueue queue = new AttachmentQueue();
-        AttachmentQueue.Slot fast = queue.beginLoading("fast.jpg");
-        AttachmentQueue.Slot slow = queue.beginLoading("slow.jpg");
+        AttachmentQueue.Slot fast = queue.beginLoading("fast.jpg", "content://media/10");
+        AttachmentQueue.Slot slow = queue.beginLoading("slow.jpg", "content://media/20");
+        AttachmentQueue.Slot third = queue.beginLoading("third.jpg", "content://media/30");
         queue.markReady(fast);
+        queue.markReady(third);
 
-        queue.armQueuedSend("Hello", false, false);
+        assertEquals(1, queue.getSelectionOrder("content://media/10"));
+        assertEquals(2, queue.getSelectionOrder("content://media/20"));
+        assertEquals(3, queue.getSelectionOrder("content://media/30"));
+
+        queue.armQueuedSend("Hello", false);
         assertNull(queue.pollReadyToDispatch());
 
         queue.cancelSlot(slow);
+        assertNull(queue.findSlotBySourceKey("content://media/20"));
+        assertEquals(0, queue.getSelectionOrder("content://media/20"));
+        assertEquals(2, queue.getSelectionOrder("content://media/30"));
+        assertEquals(2, queue.getTotalActiveCount());
+
         AttachmentQueue.QueuedSend ready = queue.pollReadyToDispatch();
         assertNotNull(ready);
-        assertEquals(1, queue.consumeReadyFiles().size());
+        assertEquals(2, queue.consumeReadyFiles().size());
     }
 
     @Test public void cancellingQueuedSendRestoresDraftText() {
         AttachmentQueue queue = new AttachmentQueue();
         queue.beginLoading("img.jpg");
-        queue.armQueuedSend("My draft text", true, false);
+        queue.armQueuedSend("My draft text", false);
         AttachmentQueue.QueuedSend cancelled = queue.cancelQueuedSend();
         assertNotNull(cancelled);
         assertEquals("My draft text", cancelled.text);
-        assertTrue(cancelled.generateImage);
         assertFalse(queue.isSendQueued());
     }
 }

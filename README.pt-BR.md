@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/JOAO2666/numAi/releases/download/v2.1.0/numAi-2.1.0-debug.apk"><strong>Baixar o APK do numAi 2.1.0</strong></a>
+  <a href="https://github.com/JOAO2666/numAi/releases/download/v2.1.1/numAi-2.1.1-debug.apk"><strong>Baixar o APK do numAi 2.1.1</strong></a>
   ·
   <a href="https://github.com/JOAO2666/numAi/releases">Versões publicadas</a>
   ·
@@ -26,8 +26,9 @@
 O numAi leva conversas com inteligências artificiais modernas desde o primeiro Android e smartwatches Android 8.1 até celulares atuais, mantendo o APK pequeno e a interface responsiva.
 
 - Integração nativa com o Google AI Studio (`v1beta`) compatível com chaves `AQ.*` e `AIza*` (`x-goog-api-key`), além de provedores compatíveis com OpenAI
+- Seletor rápido de fotos recentes estilo DeepSeek com bolinhas numeradas (`1`, `2`, `3`) direto no chat, sem precisar abrir a galeria
 - Envio de fotos em fila estilo Claude (clique em enviar enquanto as fotos ainda estão comprimindo) e bloco de raciocínio recolhível
-- Modo Smartwatch compacto (`Automático` / `Ativo` / `Desativado`), troca rápida de modelo no cabeçalho, prompts rápidos, ditado por voz e leitura em voz (TTS)
+- Modo Smartwatch compacto (`Automático` / `Ativo` / `Desativado`) com botões grandes de anexar e enviar, troca rápida de modelo no cabeçalho, prompts rápidos, ditado por voz e leitura em voz (TTS)
 - Painel de estatísticas e diagnóstico (requisições, tokens, latência, RAM, armazenamento e possibilidades ativas)
 - Backup e restauração pelo Google Drive (via seletor SAF do Android) e exportação em Markdown
 - Modelos separados para conversa e raciocínio em cada provedor
@@ -76,7 +77,7 @@ Também é possível informar um endereço personalizado. Para compatibilidade c
 
 ## Instalação
 
-1. Baixe o arquivo [`numAi-2.1.0-debug.apk`](https://github.com/JOAO2666/numAi/releases/download/v2.1.0/numAi-2.1.0-debug.apk).
+1. Baixe o arquivo [`numAi-2.1.1-debug.apk`](https://github.com/JOAO2666/numAi/releases/download/v2.1.1/numAi-2.1.1-debug.apk).
 2. Transfira o APK para o aparelho Android.
 3. Permita a instalação de fontes desconhecidas quando o Android solicitar.
 4. Instale ou atualize o numAi.

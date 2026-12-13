@@ -165,34 +165,6 @@ public class StatsManager {
         editor.commit();
     }
 
-    public synchronized void recordImageGenerated(String model, long latencyMs, boolean success) {
-        SharedPreferences.Editor editor = prefs.edit();
-        editor.putLong(KEY_TOTAL_REQUESTS, prefs.getLong(KEY_TOTAL_REQUESTS, 0L) + 1L);
-        if (success) {
-            editor.putLong(KEY_SUCCESSFUL_REQUESTS, prefs.getLong(KEY_SUCCESSFUL_REQUESTS, 0L) + 1L);
-            editor.putLong(KEY_IMAGES_GENERATED, prefs.getLong(KEY_IMAGES_GENERATED, 0L) + 1L);
-        } else {
-            editor.putLong(KEY_FAILED_REQUESTS, prefs.getLong(KEY_FAILED_REQUESTS, 0L) + 1L);
-        }
-        if (latencyMs > 0L) {
-            editor.putLong(KEY_TOTAL_LATENCY_MS, prefs.getLong(KEY_TOTAL_LATENCY_MS, 0L) + latencyMs);
-            editor.putLong(KEY_LATENCY_COUNT, prefs.getLong(KEY_LATENCY_COUNT, 0L) + 1L);
-            editor.putLong(KEY_LAST_LATENCY_MS, latencyMs);
-        }
-        String key = formatModelKey("gemini_image", model);
-        Map<String, ModelUsage> map = loadModelUsageMap();
-        ModelUsage entry = map.get(key);
-        if (entry == null) {
-            entry = new ModelUsage(key);
-            map.put(key, entry);
-        }
-        entry.requests++;
-        if (!success) entry.errors++;
-        entry.totalLatencyMs += Math.max(0L, latencyMs);
-        editor.putString(KEY_MODEL_USAGE, encodeModelUsageMap(map));
-        editor.commit();
-    }
-
     public synchronized void reset() {
         prefs.edit().clear().commit();
     }
@@ -291,7 +263,6 @@ public class StatsManager {
         long thinkTok = prefs.getLong(KEY_THOUGHT_TOKENS, 0L);
         long totalTok = promptTok + outTok + thinkTok;
         long imgsSent = prefs.getLong(KEY_IMAGES_SENT, 0L);
-        long imgsGen = prefs.getLong(KEY_IMAGES_GENERATED, 0L);
         long tools = prefs.getLong(KEY_TOOL_CALLS, 0L);
         long latTotal = prefs.getLong(KEY_TOTAL_LATENCY_MS, 0L);
         long latCount = prefs.getLong(KEY_LATENCY_COUNT, 0L);
@@ -320,8 +291,7 @@ public class StatsManager {
               .append("  |  Mensagens: ").append(st.messageCount).append("\n");
             sb.append("• Requisições: ").append(totalReq)
               .append(" (✓ ").append(okReq).append(" / ✕ ").append(errReq).append(")\n");
-            sb.append("• Fotos enviadas: ").append(imgsSent)
-              .append("  |  Imagens geradas: ").append(imgsGen).append("\n");
+            sb.append("• Fotos enviadas: ").append(imgsSent).append("\n");
             sb.append("• Chamadas de ferramentas: ").append(tools).append("\n\n");
 
             sb.append("=== TOKENS E LATÊNCIA ===\n");
@@ -362,10 +332,10 @@ public class StatsManager {
 
             sb.append("=== POSSIBILIDADES ATIVAS ===\n");
             sb.append(mark(nativeGemini && hasGoogleKey)).append(" Google AI Studio Nativo (AQ.*/AIza*)\n");
+            sb.append(mark(true)).append(" Seletor rápido de fotos (estilo DeepSeek)\n");
             sb.append(mark(true)).append(" Envio de foto em fila (estilo Claude)\n");
             sb.append(mark(conf.getThinkingModel() != null && conf.getThinkingModel().length() > 0)).append(" Raciocínio profundo + bloco recolhível\n");
             sb.append(mark(true)).append(" Visão multimodal (auto-compressão 1080px)\n");
-            sb.append(mark(cm.getGeminiImageApiKey().length() > 0 || hasGoogleKey)).append(" Geração de imagens Gemini\n");
             sb.append(mark(conf.isWebSearchEnabled())).append(" Busca na Web (").append(conf.getSearchEngine()).append(")\n");
             sb.append(mark(conf.isWebFetchEnabled())).append(" Leitura de páginas (Web Fetch)\n");
             sb.append(mark(mcpConnected)).append(" Ferramentas MCP remotas\n");
@@ -378,8 +348,7 @@ public class StatsManager {
               .append("  |  Messages: ").append(st.messageCount).append("\n");
             sb.append("• Requests: ").append(totalReq)
               .append(" (✓ ").append(okReq).append(" / ✕ ").append(errReq).append(")\n");
-            sb.append("• Photos sent: ").append(imgsSent)
-              .append("  |  Images generated: ").append(imgsGen).append("\n");
+            sb.append("• Photos sent: ").append(imgsSent).append("\n");
             sb.append("• Tool calls: ").append(tools).append("\n\n");
 
             sb.append("=== TOKENS & LATENCY ===\n");
@@ -420,10 +389,10 @@ public class StatsManager {
 
             sb.append("=== ACTIVE POSSIBILITIES ===\n");
             sb.append(mark(nativeGemini && hasGoogleKey)).append(" Native Google AI Studio (AQ.*/AIza*)\n");
+            sb.append(mark(true)).append(" Quick inline photo picker (DeepSeek-style)\n");
             sb.append(mark(true)).append(" Claude-style queued photo send\n");
             sb.append(mark(conf.getThinkingModel() != null && conf.getThinkingModel().length() > 0)).append(" Deep thinking + collapsible box\n");
             sb.append(mark(true)).append(" Vision multimodal (1080px compression)\n");
-            sb.append(mark(cm.getGeminiImageApiKey().length() > 0 || hasGoogleKey)).append(" Gemini image generation\n");
             sb.append(mark(conf.isWebSearchEnabled())).append(" Web search (").append(conf.getSearchEngine()).append(")\n");
             sb.append(mark(conf.isWebFetchEnabled())).append(" Web fetch\n");
             sb.append(mark(mcpConnected)).append(" Remote MCP tools\n");

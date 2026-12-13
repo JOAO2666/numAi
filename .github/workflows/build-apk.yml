@@ -57,17 +57,17 @@ jobs:
         run: |
           APK_PATH="$(find app/build/outputs/apk -type f -name '*-debug.apk' | head -n 1)"
           test -n "$APK_PATH"
-          cp "$APK_PATH" numAi-2.1.0-debug.apk
-          sha256sum numAi-2.1.0-debug.apk > numAi-2.1.0-debug.apk.sha256
-          ls -lh numAi-2.1.0-debug.apk numAi-2.1.0-debug.apk.sha256
+          cp "$APK_PATH" numAi-2.1.1-debug.apk
+          sha256sum numAi-2.1.1-debug.apk > numAi-2.1.1-debug.apk.sha256
+          ls -lh numAi-2.1.1-debug.apk numAi-2.1.1-debug.apk.sha256
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: numAi-2.1.0-apk
+          name: numAi-2.1.1-apk
           path: |
-            numAi-2.1.0-debug.apk
-            numAi-2.1.0-debug.apk.sha256
+            numAi-2.1.1-debug.apk
+            numAi-2.1.1-debug.apk.sha256
           if-no-files-found: error
           retention-days: 30
 
@@ -83,10 +83,10 @@ jobs:
             *-dev.*|*-dev-*|*-alpha.*|*-beta.*|*-rc.*) RELEASE_FLAGS+=(--prerelease) ;;
           esac
           gh release create "$RELEASE_TAG" \
-            numAi-2.1.0-debug.apk \
-            numAi-2.1.0-debug.apk.sha256 \
+            numAi-2.1.1-debug.apk \
+            numAi-2.1.1-debug.apk.sha256 \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "numAi $RELEASE_VERSION" \
-            --notes "numAi $RELEASE_VERSION: native Google AI Studio v1beta API (AQ.*/AIza* keys), Claude-style queued photo sending & collapsible thinking, Android 8.1 smartwatch compact UI, voice/TTS, usage statistics, and Google Drive backup." \
+            --notes "numAi $RELEASE_VERSION: DeepSeek-style inline recent photo picker with numbered bubbles, ergonomic large attach/send buttons for Android 8.1 smartwatches, native Google AI Studio v1beta API (AQ.*/AIza*), Claude queued photo send, stats, and Google Drive backup." \
             "${RELEASE_FLAGS[@]}"

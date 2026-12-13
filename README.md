@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/JOAO2666/numAi/releases/download/v2.1.0/numAi-2.1.0-debug.apk"><strong>Download numAi 2.1.0 APK</strong></a>
+  <a href="https://github.com/JOAO2666/numAi/releases/download/v2.1.1/numAi-2.1.1-debug.apk"><strong>Download numAi 2.1.1 APK</strong></a>
   ·
   <a href="https://github.com/JOAO2666/numAi/releases">Releases</a>
   ·
@@ -26,8 +26,9 @@
 numAi brings modern AI chat to devices ranging from the first Android release and Android 8.1 smartwatches to current phones, while keeping the APK small and the interface responsive.
 
 - Native Google AI Studio (`v1beta`) integration supporting `AQ.*` and `AIza*` keys (`x-goog-api-key`) plus OpenAI-compatible chat with streaming responses
+- DeepSeek-style inline recent photo strip with numbered selection bubbles (`1`, `2`, `3`) without needing to leave the chat to open the gallery
 - Claude-style queued photo attachment sending (click Send while images are still compressing) and collapsible thinking summaries
-- Smartwatch compact UI mode (`Auto` / `On` / `Off`), quick model switcher, starter prompt chips, voice dictation, and TTS read-aloud
+- Smartwatch compact UI mode (`Auto` / `On` / `Off`) with large attach/send touch targets, quick model switcher, starter prompt chips, voice dictation, and TTS read-aloud
 - Usage statistics & watch diagnostics (requests, tokens, latency, RAM, storage, and active capabilities)
 - Google Drive backup & restore (Android SAF JSON export/import and Markdown chat export)
 - Separate chat and reasoning model selection for every provider
@@ -76,7 +77,7 @@ You can also enter a custom base URL. The service must expose OpenAI-style `/mod
 
 ## Install
 
-1. Download [`numAi-2.1.0-debug.apk`](https://github.com/JOAO2666/numAi/releases/download/v2.1.0/numAi-2.1.0-debug.apk).
+1. Download [`numAi-2.1.1-debug.apk`](https://github.com/JOAO2666/numAi/releases/download/v2.1.1/numAi-2.1.1-debug.apk).
 2. Transfer it to the Android device.
 3. Allow installation from unknown sources when Android asks.
 4. Install or update numAi.

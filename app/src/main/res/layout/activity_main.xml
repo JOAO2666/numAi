@@ -134,6 +134,134 @@
         android:orientation="vertical"
         android:id="@+id/input_layout">
 
+        <LinearLayout
+            android:id="@+id/quick_photo_tray"
+            android:layout_width="fill_parent"
+            android:layout_height="wrap_content"
+            android:background="@drawable/quick_photo_tray_bg"
+            android:orientation="vertical"
+            android:padding="6dp"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="fill_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingBottom="4dp">
+
+                <TextView
+                    android:id="@+id/quick_photo_title"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:ellipsize="end"
+                    android:singleLine="true"
+                    android:text="@string/quick_photos_title"
+                    android:textColor="#E2E8F0"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/quick_photo_clear"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:paddingLeft="6dp"
+                    android:paddingRight="6dp"
+                    android:paddingTop="3dp"
+                    android:paddingBottom="3dp"
+                    android:text="@string/quick_photos_clear"
+                    android:textColor="#F87171"
+                    android:textSize="11sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
+
+                <TextView
+                    android:id="@+id/quick_photo_gallery_btn"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:paddingLeft="8dp"
+                    android:paddingRight="8dp"
+                    android:paddingTop="3dp"
+                    android:paddingBottom="3dp"
+                    android:text="@string/quick_photos_gallery"
+                    android:textColor="#60A5FA"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/quick_photo_close_btn"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:paddingLeft="8dp"
+                    android:paddingRight="6dp"
+                    android:paddingTop="3dp"
+                    android:paddingBottom="3dp"
+                    android:text="@string/quick_photos_done"
+                    android:textColor="#E2E8F0"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <FrameLayout
+                android:id="@+id/quick_photo_body"
+                android:layout_width="fill_parent"
+                android:layout_height="96dp">
+
+                <FrameLayout
+                    android:id="@+id/quick_photo_strip_wrapper"
+                    android:layout_width="fill_parent"
+                    android:layout_height="fill_parent" />
+
+                <LinearLayout
+                    android:id="@+id/quick_photo_state_box"
+                    android:layout_width="fill_parent"
+                    android:layout_height="fill_parent"
+                    android:gravity="center"
+                    android:orientation="vertical"
+                    android:padding="4dp"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:id="@+id/quick_photo_state_text"
+                        android:layout_width="fill_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center"
+                        android:paddingBottom="4dp"
+                        android:textColor="#CBD5E1"
+                        android:textSize="12sp" />
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:gravity="center"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/quick_photo_allow_btn"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/quick_photos_allow"
+                            android:textSize="11sp"
+                            android:visibility="gone" />
+
+                        <Button
+                            android:id="@+id/quick_photo_open_gallery_btn"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/quick_photos_gallery"
+                            android:textSize="11sp" />
+                    </LinearLayout>
+                </LinearLayout>
+            </FrameLayout>
+        </LinearLayout>
+
         <FrameLayout
             android:id="@+id/attachment_preview_wrapper"
             android:layout_width="fill_parent"
@@ -143,6 +271,38 @@
             android:paddingTop="4dp"
             android:paddingBottom="2dp"
             android:visibility="gone" />
+
+        <LinearLayout
+            android:id="@+id/sending_status_bar"
+            android:layout_width="fill_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingLeft="6dp"
+            android:paddingRight="6dp"
+            android:paddingTop="2dp"
+            android:paddingBottom="2dp"
+            android:visibility="gone">
+
+            <ProgressBar
+                android:id="@+id/waiting"
+                style="?android:attr/progressBarStyleSmall"
+                android:layout_width="16dp"
+                android:layout_height="16dp"
+                android:layout_marginRight="6dp"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/sending_status"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:singleLine="true"
+                android:textColor="@android:color/darker_gray"
+                android:textSize="11sp"
+                android:visibility="gone" />
+        </LinearLayout>
 
         <EditText
             android:id="@+id/message_input"
@@ -156,35 +316,41 @@
         <LinearLayout
             android:id="@+id/action_bar_row"
             android:layout_width="fill_parent"
-            android:layout_height="46dp"
+            android:layout_height="52dp"
             android:gravity="center_vertical"
-            android:orientation="horizontal">
+            android:orientation="horizontal"
+            android:paddingLeft="4dp"
+            android:paddingRight="4dp"
+            android:paddingTop="2dp"
+            android:paddingBottom="3dp">
 
             <FrameLayout
-                android:layout_width="wrap_content"
-                android:layout_height="fill_parent">
+                android:id="@+id/attach_button_box"
+                android:layout_width="56dp"
+                android:layout_height="fill_parent"
+                android:layout_marginRight="4dp">
                 <ImageButton
                     android:id="@+id/attach_button"
-                    android:layout_width="wrap_content"
+                    android:layout_width="fill_parent"
                     android:layout_height="fill_parent"
+                    android:background="@drawable/watch_attach_btn_bg"
                     android:contentDescription="@string/attach_image"
-                    android:src="@android:drawable/ic_input_add"/>
+                    android:padding="8dp"
+                    android:scaleType="centerInside"
+                    android:src="@android:drawable/ic_menu_gallery"/>
                 <TextView
                     android:id="@+id/img_count"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_gravity="top|end"
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:layout_gravity="top|right"
                     android:background="@drawable/imgcount"
+                    android:clickable="false"
+                    android:contentDescription="@string/clear_attachments"
+                    android:focusable="false"
+                    android:gravity="center"
                     android:textSize="11sp"
                     android:textColor="@android:color/white"
-                    android:gravity="center"
-                    android:paddingBottom="2dp"
-                    android:paddingTop="2dp"
-                    android:paddingLeft="4dp"
-                    android:paddingRight="4dp"
-                    android:width="20dp"
-                    android:height="20dp"
-                    android:contentDescription="@string/clear_attachments"
+                    android:textStyle="bold"
                     android:visibility="gone" />
             </FrameLayout>
 
@@ -209,51 +375,27 @@
                         android:visibility="gone" />
 
                     <ToggleButton
-                        android:layout_width="wrap_content"
-                        android:layout_height="fill_parent"
-                        android:textOn="@string/thinking"
-                        android:textOff="@string/thinking"
-                        android:checked="false"
-                        android:paddingLeft="10dp"
-                        android:paddingRight="10dp"
-                        android:layout_marginBottom="0dp"
                         android:id="@+id/thinking"
-                        android:visibility="visible"/>
-
-                    <ToggleButton
-                        android:id="@+id/image_generation"
                         android:layout_width="wrap_content"
                         android:layout_height="fill_parent"
-                        android:textOn="@string/gemini_image_toggle"
-                        android:textOff="@string/gemini_image_toggle"
                         android:checked="false"
                         android:paddingLeft="8dp"
-                        android:paddingRight="8dp" />
+                        android:paddingRight="8dp"
+                        android:textOff="@string/thinking"
+                        android:textOn="@string/thinking"
+                        android:visibility="visible"/>
                 </LinearLayout>
             </FrameLayout>
 
-            <ProgressBar
-                android:layout_width="wrap_content"
-                android:layout_height="fill_parent"
-                android:id="@+id/waiting"
-                android:visibility="gone"/>
-
-            <TextView
-                android:id="@+id/sending_status"
-                android:layout_width="wrap_content"
-                android:layout_height="fill_parent"
-                android:gravity="center_vertical"
-                android:textColor="@android:color/darker_gray"
-                android:textSize="11sp"
-                android:paddingLeft="4dp"
-                android:paddingRight="6dp"
-                android:visibility="gone" />
-
             <ImageButton
                 android:id="@+id/send_button"
-                android:layout_width="wrap_content"
+                android:layout_width="64dp"
                 android:layout_height="fill_parent"
+                android:layout_marginLeft="4dp"
+                android:background="@drawable/watch_send_btn_bg"
                 android:contentDescription="@string/send_message"
+                android:padding="8dp"
+                android:scaleType="centerInside"
                 android:src="@android:drawable/ic_menu_send"/>
 
         </LinearLayout>
